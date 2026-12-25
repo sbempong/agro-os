@@ -1,4 +1,4 @@
-import { API_URL, apiFetch } from './config'
+import { API_URL, apiFetch, parseResponseError } from './config'
 
 export async function fetchPlans() {
   const res = await apiFetch(`${API_URL}/plans`)
@@ -13,9 +13,6 @@ export async function createPreCheckout(payload) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}))
-    throw new Error(errorData.detail || 'Failed to create checkout')
-  }
+  if (!res.ok) throw await parseResponseError(res, 'Failed to create checkout')
   return res.json()
 }

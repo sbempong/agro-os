@@ -14,16 +14,52 @@ def _coerce_amount(value) -> float:
         return 0.0
 
 
+# Moolre reports the transaction itself in ``txstatus``. The outer ``status``
+# only says whether the message is a success (1) or not.
+_MOOLRE_TX_STATUS = {1: "success", 0: "pending", 2: "failed"}
+
+
+def _moolre_code(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _moolre_status(raw: dict, data: dict) -> str:
+    """Map a Moolre notification to success, failed, pending or unknown.
+
+    Unknown never settles anything, so when in doubt the payment stays open for
+    a status check instead of being failed and possibly paid again.
+    """
+    outer = _moolre_code(raw.get("status"))
+    if data.get("txstatus") is not None:
+        status = _MOOLRE_TX_STATUS.get(_moolre_code(data["txstatus"]), "unknown")
+        if status == "success" and outer not in (1, None):
+            return "unknown"  # The two halves contradict each other.
+        return status
+    if outer == 1:
+        return "success"
+    if outer == 2:
+        return "failed"
+    if outer == 0:
+        # Also sent while a payment is in progress, so it needs an explicit
+        # failure next to it.
+        text = f"{raw.get('code') or ''} {raw.get('message') or ''}".lower()
+        return "failed" if "p02" in text.split() or "fail" in text else "pending"
+    return "unknown"
+
+
 def normalize_moolre_payload(raw: dict) -> PaymentEvent:
     """Normalize a Moolre webhook payload into a PaymentEvent.
 
     This is the only place in the codebase that knows the shape of a Moolre
-    payment webhook (``status`` code, ``data.externalref``, ``data.transactionid``,
-    ``data.amount`` / ``data.value``, ``data.payer``).
+    payment webhook (``status`` code, ``data.txstatus``, ``data.externalref``,
+    ``data.transactionid``, ``data.amount`` / ``data.value``, ``data.payer``).
     """
     if not isinstance(raw, dict):
         raw = {}
-    status_code = raw.get("status", 0)
+    status_code = raw.get("status")
     data = raw.get("data") or {}
     if not isinstance(data, dict):
         data = {}
@@ -32,7 +68,7 @@ def normalize_moolre_payload(raw: dict) -> PaymentEvent:
     transaction_id = data.get("transactionid")
     amount = _coerce_amount(data.get("amount") or data.get("value", "0"))
 
-    status = "success" if status_code == 1 else "failed"
+    status = _moolre_status(raw, data)
 
     return PaymentEvent(
         provider="moolre",

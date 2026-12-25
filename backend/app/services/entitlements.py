@@ -17,9 +17,10 @@ the dashboard can render an upgrade prompt:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.database.db import get_db
@@ -93,6 +94,22 @@ def effective_plan(db: Session, cooperative: Cooperative) -> str:
     """Apply pending lifecycle transitions and return the plan to enforce."""
     lifecycle.reconcile_and_commit(db, cooperative)
     return lifecycle.effective_plan_key(cooperative)
+
+
+def lock_cooperative(db: Session, cooperative_id: int) -> Cooperative:
+    """Lock and reload the cooperative row until the next commit.
+
+    Everything that counts usage against a plan takes this lock first, so two
+    requests cannot both use the last free place.
+    """
+    db.flush()
+    return (
+        db.query(Cooperative)
+        .filter(Cooperative.id == cooperative_id)
+        .populate_existing()
+        .with_for_update()
+        .one()
+    )
 
 
 def _band_for(cooperative: Cooperative, plan_key: str) -> dict | None:
@@ -176,9 +193,12 @@ def assert_within_limit(
     """Block when ``current_count + adding`` would exceed the plan cap.
 
     Returns the applicable limit (``0`` = unlimited). ``current_count`` is
-    computed from the database when omitted.
+    computed from the database when omitted. The cooperative stays locked until
+    the caller commits, so the count still holds when the new row is saved.
     """
-    plan_key = effective_plan(db, cooperative)
+    lifecycle.reconcile_and_commit(db, cooperative)  # may commit: do it unlocked
+    cooperative = lock_cooperative(db, cooperative.id)
+    plan_key = lifecycle.effective_plan_key(cooperative)
     limit = limit_for(cooperative, limit_key, plan_key)
     if current_count is None:
         if limit_key == "max_members":
@@ -220,8 +240,8 @@ def assert_within_limit(
 def assert_sms_quota(db: Session, cooperative: Cooperative, recipients: int) -> int:
     """Block when sending ``recipients`` messages would exceed this month's quota.
 
-    Returns the projected total so the caller can persist it after a
-    successful send. Resets the window first when the month has rolled over.
+    Returns the projected total. Resets the window first when the month has
+    rolled over. To send, use :func:`reserve_sms`, which also records it.
     """
     reset_sms_window_if_needed(cooperative)
     plan_key = effective_plan(db, cooperative)
@@ -242,6 +262,30 @@ def assert_sms_quota(db: Session, cooperative: Cooperative, recipients: int) -> 
             ),
         )
     return new_total
+
+
+def reserve_sms(db: Session, cooperative_id: int, recipients: int) -> None:
+    """Take ``recipients`` messages from this month's quota before sending them.
+
+    Commits, so the lock is not held while the provider is called. Give back
+    what was definitely not sent with :func:`release_sms`.
+    """
+    cooperative = db.query(Cooperative).filter(Cooperative.id == cooperative_id).one()
+    lifecycle.reconcile_and_commit(db, cooperative)
+    cooperative = lock_cooperative(db, cooperative_id)
+    try:
+        cooperative.sms_sent_this_month = assert_sms_quota(db, cooperative, recipients)
+    finally:
+        db.commit()  # Releases the lock either way.
+
+
+def release_sms(db: Session, cooperative_id: int, recipients: int) -> None:
+    """Return messages the provider refused to the monthly quota."""
+    cooperative = lock_cooperative(db, cooperative_id)
+    reset_sms_window_if_needed(cooperative)
+    used = cooperative.sms_sent_this_month or 0
+    cooperative.sms_sent_this_month = max(used - recipients, 0)
+    db.commit()
 
 
 def assert_feature(db: Session, cooperative: Cooperative, feature: str) -> str:
@@ -278,6 +322,29 @@ def require_feature(feature: str):
             return None
         assert_feature(db, cooperative, feature)
         return cooperative
+
+    return _dependency
+
+
+def require_feature_to_write(feature: str, *, always_allowed: tuple[Callable, ...] = ()):
+    """Router dependency: changes need ``feature`` in the plan, reads do not.
+
+    A customer whose plan lapsed can still see and export their records.
+    ``always_allowed`` lists route handlers that must keep working too, such as
+    paying out money that was already approved.
+    """
+    check = require_feature(feature)
+
+    def _dependency(
+        request: Request,
+        db: Session = Depends(get_db),
+        current_user: User | None = Depends(get_current_user),
+    ) -> None:
+        if request.method in ("GET", "HEAD"):
+            return
+        if request.scope.get("endpoint") in always_allowed:
+            return
+        check(db, current_user)
 
     return _dependency
 

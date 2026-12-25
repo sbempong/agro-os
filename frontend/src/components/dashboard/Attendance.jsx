@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { fetchAttendance, logAttendance } from '../../api/attendance'
+import { Trash2 } from 'lucide-react'
+import { deleteAttendance, fetchAttendance, logAttendance } from '../../api/attendance'
 import { fetchWorkers } from '../../api/workers'
 import { isTruncated } from '../../api/pages'
 import { LoadError, PartialListNotice } from './DashboardNotices'
@@ -71,6 +72,14 @@ export default function Attendance({ cooperativeId }) {
     finally { setSubmitting(false) }
   }
 
+  async function handleRemove(record) {
+    if (!confirm(`Remove this ${record.shift.replace('_', ' ')} entry for ${record.date}?`)) return
+    try {
+      await deleteAttendance(cooperativeId, record.id)
+      load()
+    } catch (err) { alert(err.message) }
+  }
+
   if (loading) return <div className="skeleton-box" style={{ height: 400 }} />
   if (error) return <LoadError title="Attendance could not be loaded." errors={[error]} onRetry={load} />
 
@@ -135,7 +144,7 @@ export default function Attendance({ cooperativeId }) {
               </select>
             </td>
             <td>
-              <input type="number" step="0.5" min="0" placeholder="Hours"
+              <input type="number" step="0.5" min="0" max="24" placeholder="Hours"
                 value={form.hours_worked}
                 onChange={e => setForm(f => ({ ...f, hours_worked: e.target.value }))} />
             </td>
@@ -158,7 +167,12 @@ export default function Attendance({ cooperativeId }) {
                 <td>{r.work_task_id ? `Task #${r.work_task_id}` : '—'}</td>
                 <td><span className="badge">{r.shift.replace('_', ' ')}</span></td>
                 <td>{r.hours_worked != null ? r.hours_worked : '—'}</td>
-                <td>{r.notes || '—'}</td>
+                <td>
+                  {r.notes || '—'}{' '}
+                  <button className="btn-icon btn-icon-danger" title="Remove entry" onClick={() => handleRemove(r)}>
+                    <Trash2 size={14} />
+                  </button>
+                </td>
               </tr>
             )
           })}

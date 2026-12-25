@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database.db import get_db
+from app.database.errors import conflict_on_duplicate
 from app.models.models import Cooperative, User
 from app.models.worker import Worker, WorkerRole, WorkerStatus
 from app.schemas.worker import WorkerCreate, WorkerResponse, WorkerUpdate
@@ -14,6 +15,8 @@ from app.services import entitlements
 from app.services.organization_guards import WORKER_SOLO_FARM_ONLY, require_solo_farm
 
 router = APIRouter(prefix="/workers", tags=["workers"])
+
+DUPLICATE_PHONE = "Worker with this phone already exists"
 
 
 def _validate_linked_user(db: Session, cooperative_id: int, user_id: int | None) -> None:
@@ -86,7 +89,7 @@ def create_worker(
         .first()
     )
     if existing:
-        raise HTTPException(status_code=409, detail="Worker with this phone already exists")
+        raise HTTPException(status_code=409, detail=DUPLICATE_PHONE)
     _validate_linked_user(db, cooperative_id, data.user_id)
 
     worker = Worker(
@@ -100,7 +103,8 @@ def create_worker(
         user_id=data.user_id,
     )
     db.add(worker)
-    db.commit()
+    with conflict_on_duplicate(db, DUPLICATE_PHONE):
+        db.commit()
     db.refresh(worker)
     return worker
 
@@ -128,6 +132,8 @@ def update_worker(
     updates = data.model_dump(exclude_none=True)
     if "user_id" in updates:
         _validate_linked_user(db, cooperative_id, updates["user_id"])
+    if updates.get("status") == "active" and worker.status != WorkerStatus.active:
+        entitlements.assert_within_limit(db, coop, "max_workers")
 
     for field, value in updates.items():
         if field == "role" and value:
@@ -136,7 +142,8 @@ def update_worker(
             value = WorkerStatus(value)
         setattr(worker, field, value)
 
-    db.commit()
+    with conflict_on_duplicate(db, DUPLICATE_PHONE):
+        db.commit()
     db.refresh(worker)
     return worker
 

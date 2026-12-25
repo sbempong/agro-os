@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { acceptInvite, changePassword, confirmPasswordReset, login, requestPasswordReset, signup, storeAuthSession, userFromLoginResponse, userFromSignupResponse, warmAuthBackend } from '../api/auth'
+import { passwordProblem } from '../utils/password'
 
 /** Form state and requests behind the login, signup and password screens. */
 export function useAuthFlow(onAuth) {
@@ -125,10 +126,17 @@ export function useAuthFlow(onAuth) {
     setStep(1)
   }
 
+  // Same rule the API enforces, checked before sending.
+  const rejectPassword = (candidate) => {
+    const problem = passwordProblem(candidate)
+    setError(problem)
+    return Boolean(problem)
+  }
+
   // ── SIGNUP final submit ────────────────────────────────────────────────────
   const handleSignup = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(signupPassword)) return
     setLoading(true)
     try {
       const plan = subscriptionIntent?.plan || 'starter'
@@ -173,7 +181,7 @@ export function useAuthFlow(onAuth) {
 
   const handleResetPassword = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(resetPassword)) return
     setLoading(true)
     try {
       const token = searchParams.get('token') || searchParams.get('reset')
@@ -189,7 +197,7 @@ export function useAuthFlow(onAuth) {
 
   const handleAcceptInvite = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(invitePassword)) return
     setLoading(true)
     try {
       const token = searchParams.get('invite')
@@ -205,10 +213,10 @@ export function useAuthFlow(onAuth) {
 
   const handleSetPassword = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(resetPassword)) return
     setLoading(true)
     try {
-      const changed = await changePassword(pendingLoginToken, resetPassword)
+      const changed = await changePassword(pendingLoginToken, resetPassword, password)
       storeAuthSession({ ...pendingLoginData, ...changed, access_token: changed?.access_token || pendingLoginToken })
       setError(null)
       completeAuth({ ...pendingLoginData, ...changed, access_token: changed?.access_token || pendingLoginToken })

@@ -2,7 +2,7 @@ import { Suspense, useEffect, useState } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { clearAuthSession, fetchCurrentUser, getAuthToken, getAuthUser, getRefreshToken, isAuthTokenUsable, logoutSession, refreshAccessToken, storeAuthUser, userFromAuthToken, userFromMeResponse } from './api/auth'
-import { isTransportFailure } from './api/config'
+import { isSessionRejected, isTransportFailure } from './api/config'
 import Navbar from './components/Navbar'
 import { pageKeyFromPath } from './constants/routes'
 import { DashboardGateSkeleton } from './components/dashboard/DashboardSkeleton'
@@ -53,7 +53,8 @@ function ScrollToHash() {
 function DashboardGate({ user, authReady, onLogout }) {
   const location = useLocation()
   if (!authReady) return <DashboardGateSkeleton />
-  if (!user || !isAuthTokenUsable()) {
+  // With a refresh token, the next API call renews an expired access token.
+  if (!user || (!isAuthTokenUsable() && !getRefreshToken())) {
     const next = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`)
     return <Navigate to={`/login?next=${next}`} replace />
   }
@@ -123,11 +124,14 @@ function AppRouter() {
       if (!isAuthTokenUsable(token) && getRefreshToken()) {
         try {
           token = await refreshAccessToken()
-        } catch {
-          if (!cancelled) {
-            clearAuthSession()
-            setAuthReady(true)
-          }
+        } catch (err) {
+          if (cancelled) return
+          // Offline or a server error: keep the session. The dashboard shows
+          // its own error state and each request tries the refresh again.
+          const lastKnownUser = storedUser || userFromAuthToken(token)
+          if (!isSessionRejected(err) && lastKnownUser) setUser(lastKnownUser)
+          else clearAuthSession()
+          setAuthReady(true)
           return
         }
       }

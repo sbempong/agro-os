@@ -20,6 +20,7 @@ from app.models.models import (
     TransactionStatus,
     TransactionType,
 )
+from app.services.transaction_finalizer import finalize_transaction
 from tests.test_auth_rbac import _tenant
 from tests.test_auth_rbac import auth_enabled as auth_enabled
 
@@ -395,3 +396,23 @@ def test_assessment_list_matches_single_assessments(db):
     no_history = listed[3]
     assert no_history["dues_status"] == "Paid"
     assert no_history["features"]["yield_performance"] == 0.55
+
+
+def test_payment_confirmed_after_expiry_joins_the_totals(client, db, transaction):
+    row = db.get(Transaction, transaction["id"])
+    row.customer_action = "approval"
+    row.action_expires_at = datetime.utcnow() - timedelta(minutes=1)
+    db.commit()
+    scope = {"cooperative_id": row.farmer.cooperative_id}
+
+    page = client.get("/dashboard/transactions", params=scope).json()
+    assert page["items"][0]["status"] == "failed"
+    assert page["items"][0]["customer_action"] == "expired"
+    assert page["stats"]["collected_amount"] == 0
+
+    finalize_transaction(db, row.id, status="completed", amount=row.amount)
+    page = client.get("/dashboard/transactions", params=scope).json()
+    assert page["items"][0]["status"] == "completed"
+    assert page["stats"]["collected_amount"] == 50
+    summary = client.get("/dashboard/summary", params=scope).json()
+    assert summary["dues"] == {"collected_amount": 50, "completed_count": 1}

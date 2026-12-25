@@ -1,7 +1,7 @@
 import React, { useId } from 'react'
 import { CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react'
 
-export function Field({ id, label, icon: Icon, type = 'text', value, onChange, placeholder, required, rightEl }) {
+export function Field({ id, label, icon: Icon, type = 'text', value, onChange, placeholder, required, rightEl, hint }) {
   const generatedId = useId()
   const fieldId = id || `auth-field-${generatedId.replace(/:/g, '')}`
 
@@ -25,6 +25,7 @@ export function Field({ id, label, icon: Icon, type = 'text', value, onChange, p
           onChange={onChange}
           required={required}
           placeholder={placeholder}
+          aria-describedby={hint ? `${fieldId}-hint` : undefined}
           style={{
             width: '100%',
             padding: Icon ? '11px 12px 11px 38px' : '11px 12px',
@@ -47,6 +48,9 @@ export function Field({ id, label, icon: Icon, type = 'text', value, onChange, p
           </div>
         )}
       </div>
+      {hint && (
+        <p id={`${fieldId}-hint`} style={{ margin: '6px 0 0', fontSize: 12, color: 'var(--muted)' }}>{hint}</p>
+      )}
     </div>
   )
 }

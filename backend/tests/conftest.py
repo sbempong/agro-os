@@ -242,3 +242,25 @@ def transaction(client, farmer):
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
+
+
+@pytest.fixture()
+def provider(monkeypatch):
+    """A provider that accepts everything and never confirms, unless told to."""
+    from unittest.mock import AsyncMock
+
+    from app.services.providers.moolre_adapter import MoolrePaymentAdapter
+
+    methods = {
+        "resolve_verified_account": ("PLATFORM", None),
+        "initiate_transfer": {"success": True, "provider_transfer_ref": "PROVIDER-1"},
+        "transfer_status": {"status": "pending", "raw": {}},
+        "initiate_payment": {"success": True, "message": "sent"},
+        "payment_status": {"status": "pending", "raw": {}},
+        "internal_transfer": {"success": True},
+    }
+    mocks = {}
+    for name, value in methods.items():
+        mocks[name] = AsyncMock(return_value=value)
+        monkeypatch.setattr(MoolrePaymentAdapter, name, mocks[name])
+    return mocks

@@ -130,6 +130,13 @@ Never edit `backend/requirements.txt` by hand. It is auto-generated.
    cd backend
    pip-compile requirements.in    # writes requirements.txt
    ```
+   The lock targets Python 3.13 on Linux, like production. Anywhere else, let
+   `uv` resolve for that platform and keep the header and the `uvloop` marker:
+   ```bash
+   uv pip compile requirements.in -o requirements.txt --no-strip-extras \
+     --python-version 3.13 --python-platform x86_64-unknown-linux-gnu
+   ```
+   `requirements-win.txt` only includes `requirements.txt`; do not add pins to it.
 3. Commit **both** files together:
    ```bash
    git add backend/requirements.in backend/requirements.txt

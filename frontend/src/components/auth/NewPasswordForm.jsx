@@ -1,4 +1,5 @@
 import React from 'react'
+import { PASSWORD_HINT } from '../../utils/password'
 import { AuthError, PasswordField } from './AuthFields'
 
 /** Used to reset a password, accept an invite and replace a temporary password. */
@@ -31,6 +32,7 @@ export default function NewPasswordForm({
         <PasswordField
           label={label}
           value={password}
+          hint={PASSWORD_HINT}
           onChange={e => onPasswordChange(e.target.value)}
           placeholder={placeholder}
           visible={showPassword}

@@ -1,6 +1,7 @@
 """Exact, auditable farmer settlement calculation and payout orchestration."""
 
 import json
+import logging
 from datetime import datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
@@ -30,14 +31,28 @@ from app.models.models import (
     TransactionType,
 )
 from app.schemas.market import SettlementCalculate
+from app.services.loan_ledger import unused_payout_reference
 from app.services.providers.factory import get_payment_provider
+from app.services.settlement_ledger import (
+    CENT,
+    finish_zero_lines,
+    loan_deductions,
+    loan_payout_in_flight,
+    lock_settlement,
+    money,
+    refresh_rollups,
+    unfinished_zero_lines,
+)
+from app.services.transaction_finalizer import (
+    check_transaction,
+    finalize_transaction,
+    refresh_trust_score,
+    send_payout,
+)
 
-CENT = Decimal("0.01")
+logger = logging.getLogger(__name__)
+
 KG = Decimal("0.001")
-
-
-def money(value: Decimal | int | str) -> Decimal:
-    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _allocate(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
@@ -321,7 +336,23 @@ class SettlementService:
                     .with_for_update()
                     .all()
                 )
+                # Another settlement may already be going to repay some of
+                # them. The loan locks make later calculations wait and see.
+                claimed = {
+                    loan_id
+                    for (loan_id,) in db.query(SettlementDeduction.loan_id)
+                    .join(
+                        SettlementLine,
+                        SettlementDeduction.settlement_line_id == SettlementLine.id,
+                    )
+                    .filter(
+                        SettlementDeduction.loan_id.in_([loan.id for loan in loans]),
+                        SettlementLine.paid_at.is_(None),
+                    )
+                }
                 for loan in loans:
+                    if loan.id in claimed:
+                        continue
                     loan_amount = money(Decimal(str(loan.amount)))
                     if remaining >= loan_amount:
                         add_deduction(
@@ -340,11 +371,7 @@ class SettlementService:
                 gross_amount=gross,
                 deductions_total=line_deductions,
                 net_amount=remaining,
-                status=(
-                    SettlementLineStatus.paid
-                    if remaining == 0
-                    else SettlementLineStatus.pending
-                ),
+                status=SettlementLineStatus.pending,
                 payout_reference=f"settlement-{settlement.id}-{member_id}",
             )
             db.add(line)
@@ -419,23 +446,26 @@ class SettlementService:
                 status_code=409,
                 detail="Use retry-failed to retry a previous payout batch",
             )
-        eligible_status = (
-            SettlementLineStatus.failed
+        # A line still pending after the first batch has never been sent: it was
+        # corrected and approved again since.
+        eligible = (
+            (SettlementLineStatus.failed, SettlementLineStatus.pending)
             if retry_failed
-            else SettlementLineStatus.pending
+            else (SettlementLineStatus.pending,)
         )
         lines = (
             db.query(SettlementLine)
             .filter(
                 SettlementLine.settlement_run_id == settlement.id,
-                SettlementLine.status == eligible_status,
+                SettlementLine.status.in_(eligible),
                 SettlementLine.net_amount > 0,
             )
             .order_by(SettlementLine.id)
             .with_for_update()
             .all()
         )
-        if not lines:
+        zero_lines = unfinished_zero_lines(db, settlement.id)
+        if not lines and not zero_lines:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -444,6 +474,9 @@ class SettlementService:
                     else "No failed lines are eligible for retry"
                 ),
             )
+        SettlementService._require_current_loans(
+            db, settlement, lines + zero_lines, actor=actor
+        )
         attempt = previous_batches + 1
         batch = DisbursementBatch(
             settlement_run_id=settlement.id,
@@ -454,12 +487,8 @@ class SettlementService:
         )
         db.add(batch)
         db.flush()
-        transactions: list[tuple[SettlementLine, Transaction]] = []
+        transactions: list[Transaction] = []
         for line in lines:
-            external_ref = (
-                f"{settlement.id % 10000:04d}"
-                f"{line.id % 10000:04d}{attempt % 10000:04d}"
-            )
             tx = Transaction(
                 farmer_id=line.membership_id,
                 settlement_line_id=line.id,
@@ -468,14 +497,15 @@ class SettlementService:
                 amount=line.net_amount,
                 currency=settlement.currency,
                 status=TransactionStatus.pending,
-                provider_payment_ref=external_ref,
+                provider_payment_ref=unused_payout_reference(db, line.id),
                 payee_phone=line.membership.phone,
                 description=f"Settlement #{settlement.id} line #{line.id}",
             )
             line.status = SettlementLineStatus.processing
             line.last_error = None
             db.add(tx)
-            transactions.append((line, tx))
+            db.flush()
+            transactions.append(tx)
         settlement.status = SettlementStatus.processing
         _audit(
             db,
@@ -484,110 +514,185 @@ class SettlementService:
             action="settlement.disbursement_started",
             resource_type="disbursement_batch",
             resource_id=batch.id,
-            details=f"attempt={attempt};lines={len(lines)}",
+            details=(
+                f"attempt={attempt};lines={len(lines)};zero_lines={len(zero_lines)}"
+            ),
         )
+        # Lines fully consumed by deductions have nothing to send, so they and
+        # the loans they repay are finished here.
+        refresh_rollups(db, settlement, batch.id)
+        attempted = sorted(line.id for line in lines + zero_lines)
+        zero_line_members = [line.membership_id for line in zero_lines]
+        transaction_ids = [tx.id for tx in transactions]
+        batch_id = batch.id
         db.commit()
+        for membership_id in zero_line_members:
+            refresh_trust_score(db, membership_id)
 
-        provider = get_payment_provider()
-        account_number, wallet_error = await provider.resolve_verified_account(None)
-        for original_line, original_tx in transactions:
-            db.refresh(original_tx)
-            if wallet_error:
-                result = {"success": False, "message": wallet_error}
-            else:
-                try:
-                    result = await provider.initiate_transfer(
-                        receiver_phone=original_tx.payee_phone,
-                        amount=original_tx.amount,
-                        currency=original_tx.currency,
-                        external_ref=original_tx.provider_payment_ref,
-                        reference=f"AgroOS settlement #{settlement.id}",
-                        account_number=account_number,
-                    )
-                except Exception:
-                    # The provider may have accepted an idempotent external
-                    # reference before the connection failed. Keep it pending
-                    # for reconciliation instead of creating a duplicate.
-                    continue
-            db.expire_all()
-            tx = (
-                db.query(Transaction)
-                .filter(Transaction.id == original_tx.id)
-                .with_for_update()
-                .one()
-            )
-            line = (
-                db.query(SettlementLine)
-                .filter(SettlementLine.id == original_line.id)
-                .with_for_update()
-                .one()
-            )
-            if result.get("success"):
-                tx.provider_transfer_ref = (
-                    result.get("provider_transfer_ref") or tx.provider_payment_ref
+        if transaction_ids:
+            try:
+                account_number, wallet_error = (
+                    await get_payment_provider().resolve_verified_account(None)
                 )
-                line.status = SettlementLineStatus.processing
-            else:
-                tx.status = TransactionStatus.failed
-                line.status = SettlementLineStatus.failed
-                line.last_error = result.get("message") or "Transfer initiation failed"
-            db.commit()
+            except Exception:
+                logger.exception("Wallet check failed for settlement %s", settlement_id)
+                account_number, wallet_error = None, "Payment provider unavailable"
+            for transaction_id in transaction_ids:
+                if wallet_error:
+                    # Nothing was sent, so this is a definite failure.
+                    finalize_transaction(
+                        db, transaction_id, status="failed", reason=wallet_error
+                    )
+                    continue
+                await send_payout(
+                    db,
+                    transaction_id,
+                    reference=f"AgroOS settlement #{settlement_id}",
+                    account_number=account_number,
+                )
 
-        settlement, batch = SettlementService._refresh_rollups(
-            db, settlement.id, batch.id
-        )
+        db.expire_all()
         return (
-            SettlementService.load(db, settlement.id, cooperative_id),
-            batch,
-            [line.id for line, _ in transactions],
+            SettlementService.load(db, settlement_id, cooperative_id),
+            db.get(DisbursementBatch, batch_id),
+            attempted,
         )
 
     @staticmethod
-    def _refresh_rollups(
-        db: Session, settlement_id: int, batch_id: int
-    ) -> tuple[SettlementRun, DisbursementBatch]:
-        settlement = (
-            db.query(SettlementRun)
-            .filter(SettlementRun.id == settlement_id)
-            .with_for_update()
-            .one()
-        )
-        batch = (
-            db.query(DisbursementBatch)
-            .filter(DisbursementBatch.id == batch_id)
-            .with_for_update()
-            .one()
-        )
-        lines = (
-            db.query(SettlementLine)
-            .filter(SettlementLine.settlement_run_id == settlement_id)
-            .all()
-        )
-        statuses = {line.status for line in lines}
-        if statuses == {SettlementLineStatus.paid}:
-            settlement.status = SettlementStatus.completed
-            settlement.completed_at = datetime.utcnow()
-        elif SettlementLineStatus.failed in statuses:
-            settlement.status = SettlementStatus.partially_paid
-        else:
-            settlement.status = SettlementStatus.processing
+    def _require_current_loans(
+        db: Session, settlement: SettlementRun, lines: list[SettlementLine], *, actor
+    ) -> None:
+        """Stop a payout whose loan deductions no longer match the loans.
 
-        batch_transactions = (
-            db.query(Transaction)
-            .filter(Transaction.disbursement_batch_id == batch_id)
+        The loan rows stay locked until the caller commits, so a member cannot
+        start repaying one of them in the meantime.
+        """
+        line_by_id = {line.id: line for line in lines}
+        deductions = loan_deductions(db, list(line_by_id))
+        loans = {
+            loan.id: loan
+            for loan in db.query(Loan)
+            .filter(Loan.id.in_([deduction.loan_id for deduction in deductions]))
+            .order_by(Loan.farmer_id, Loan.id)  # Same order as calculate.
+            .populate_existing()
+            .with_for_update()
+        }
+        outdated: list[SettlementDeduction] = []
+        for deduction in deductions:
+            loan = loans[deduction.loan_id]
+            if loan.status != LoanStatus.disbursed or money(loan.amount) != money(
+                deduction.amount
+            ):
+                outdated.append(deduction)
+                continue
+            other_settlement = loan_payout_in_flight(
+                db, loan.id, excluding_line_id=deduction.settlement_line_id
+            )
+            if other_settlement is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Loan #{loan.id} is already being repaid by settlement "
+                        f"#{other_settlement}. Reconcile that settlement first."
+                    ),
+                )
+            member_is_paying = (
+                db.query(Transaction.id)
+                .filter(
+                    Transaction.loan_id == loan.id,
+                    Transaction.transaction_type == TransactionType.repayment,
+                    Transaction.status == TransactionStatus.pending,
+                    Transaction.action_expires_at > datetime.utcnow(),
+                )
+                .first()
+            )
+            if member_is_paying:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"The member is repaying loan #{loan.id} now. "
+                        "Try again in a few minutes."
+                    ),
+                )
+        if not outdated:
+            return
+
+        # Give the withheld money back to the member. That raises the payout,
+        # so it has to be approved again.
+        for deduction in outdated:
+            line = line_by_id[deduction.settlement_line_id]
+            line.deductions_total = money(line.deductions_total - deduction.amount)
+            line.net_amount = money(line.net_amount + deduction.amount)
+            if line.status == SettlementLineStatus.paid:
+                line.status = SettlementLineStatus.pending
+            settlement.deductions_total = money(
+                settlement.deductions_total - deduction.amount
+            )
+            settlement.net_total = money(settlement.net_total + deduction.amount)
+            db.delete(deduction)
+        settlement.status = SettlementStatus.draft
+        settlement.submitted_at = None
+        settlement.approved_by = None
+        settlement.approved_at = None
+        loan_list = ", ".join(f"#{deduction.loan_id}" for deduction in outdated)
+        _audit(
+            db,
+            cooperative_id=settlement.cooperative_id,
+            actor_id=_actor_id(actor),
+            action="settlement.loan_deductions_removed",
+            resource_type="settlement",
+            resource_id=settlement.id,
+            details=f"loans={loan_list};net_total={settlement.net_total}",
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Loan {loan_list} no longer needs this deduction, so the amount "
+                "was added back to the member's payout. Submit and approve the "
+                "settlement again before paying."
+            ),
+        )
+
+    @staticmethod
+    def _repair_unsynced_lines(db: Session, settlement_id: int) -> list[int]:
+        """Finish lines left behind although their payout is already final.
+
+        Webhooks used to complete the transaction without updating the line,
+        and lines with nothing to transfer never repaid their loans.
+        """
+        repaired: list[int] = []
+        settlement = lock_settlement(db, settlement_id)
+        if settlement.status in (
+            SettlementStatus.processing,
+            SettlementStatus.partially_paid,
+            SettlementStatus.completed,
+        ):
+            finished = finish_zero_lines(db, settlement)
+            repaired += [line.id for line in finished]
+            if finished:
+                refresh_rollups(db, settlement)
+        db.commit()
+
+        unsynced = (
+            db.query(Transaction.id, Transaction.status, Transaction.amount)
+            .join(SettlementLine, Transaction.settlement_line_id == SettlementLine.id)
+            .filter(
+                SettlementLine.settlement_run_id == settlement_id,
+                SettlementLine.status == SettlementLineStatus.processing,
+                Transaction.status != TransactionStatus.pending,
+            )
+            .order_by(Transaction.id)
             .all()
         )
-        tx_statuses = {tx.status for tx in batch_transactions}
-        if tx_statuses == {TransactionStatus.completed}:
-            batch.status = DisbursementBatchStatus.completed
-            batch.completed_at = datetime.utcnow()
-        elif TransactionStatus.failed in tx_statuses:
-            batch.status = DisbursementBatchStatus.partially_failed
-            batch.completed_at = datetime.utcnow()
-        else:
-            batch.status = DisbursementBatchStatus.processing
-        db.commit()
-        return settlement, batch
+        for transaction_id, status, amount in unsynced:
+            result = finalize_transaction(
+                db, transaction_id, status=status.value, amount=amount
+            )
+            line = db.get(SettlementLine, result.transaction.settlement_line_id)
+            if line.status != SettlementLineStatus.processing:
+                repaired.append(line.id)
+        return repaired
 
     @staticmethod
     async def reconcile(
@@ -598,91 +703,23 @@ class SettlementService:
         actor,
     ) -> tuple[SettlementRun, list[int]]:
         settlement = SettlementService.load(db, settlement_id, cooperative_id)
-        pending = (
-            db.query(Transaction)
+        reconciled = SettlementService._repair_unsynced_lines(db, settlement.id)
+        pending = [
+            transaction_id
+            for (transaction_id,) in db.query(Transaction.id)
             .join(SettlementLine, Transaction.settlement_line_id == SettlementLine.id)
             .filter(
                 SettlementLine.settlement_run_id == settlement.id,
                 Transaction.status == TransactionStatus.pending,
             )
             .order_by(Transaction.id)
-            .all()
-        )
-        if not pending:
+        ]
+        if not pending and not reconciled:
             return settlement, []
-        provider = get_payment_provider()
-        account_number, wallet_error = await provider.resolve_verified_account(None)
-        if wallet_error:
-            raise HTTPException(status_code=502, detail=wallet_error)
-        reconciled: list[int] = []
-        batch_ids: set[int] = set()
-        for pending_tx in pending:
-            result = await provider.transfer_status(
-                reference=(
-                    pending_tx.provider_transfer_ref
-                    or pending_tx.provider_payment_ref
-                ),
-                account_number=account_number,
-                id_type="2" if pending_tx.provider_transfer_ref else "1",
-            )
-            db.expire_all()
-            tx = (
-                db.query(Transaction)
-                .filter(Transaction.id == pending_tx.id)
-                .with_for_update()
-                .one()
-            )
-            line = (
-                db.query(SettlementLine)
-                .filter(SettlementLine.id == tx.settlement_line_id)
-                .with_for_update()
-                .one()
-            )
-            if tx.status != TransactionStatus.pending:
-                continue
-            if result.get("status") == "completed":
-                provider_amount = money(result.get("amount") or tx.amount)
-                if provider_amount != money(tx.amount):
-                    line.last_error = "Provider amount mismatch"
-                    continue
-                tx.status = TransactionStatus.completed
-                line.status = SettlementLineStatus.paid
-                line.paid_at = datetime.utcnow()
-                line.last_error = None
-                loan_deductions = (
-                    db.query(SettlementDeduction)
-                    .filter(
-                        SettlementDeduction.settlement_line_id == line.id,
-                        SettlementDeduction.deduction_type
-                        == SettlementDeductionType.loan,
-                        SettlementDeduction.loan_id.is_not(None),
-                    )
-                    .all()
-                )
-                for deduction in loan_deductions:
-                    loan = (
-                        db.query(Loan)
-                        .filter(
-                            Loan.id == deduction.loan_id,
-                            Loan.status == LoanStatus.disbursed,
-                        )
-                        .with_for_update()
-                        .first()
-                    )
-                    if loan and money(deduction.amount) == money(loan.amount):
-                        loan.status = LoanStatus.repaid
-                        loan.repaid_at = datetime.utcnow()
-                reconciled.append(line.id)
-            elif result.get("status") == "failed":
-                tx.status = TransactionStatus.failed
-                line.status = SettlementLineStatus.failed
-                line.last_error = "Provider marked transfer failed"
-                reconciled.append(line.id)
-            if tx.disbursement_batch_id:
-                batch_ids.add(tx.disbursement_batch_id)
-            db.commit()
-        for batch_id in batch_ids:
-            SettlementService._refresh_rollups(db, settlement.id, batch_id)
+        for transaction_id in pending:
+            result = await check_transaction(db, transaction_id)
+            if result.outcome in ("completed", "failed"):
+                reconciled.append(result.transaction.settlement_line_id)
         _audit(
             db,
             cooperative_id=cooperative_id,

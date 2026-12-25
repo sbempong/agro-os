@@ -747,3 +747,33 @@ def test_ussd_ignores_payment_webhook_signature_secret(client, monkeypatch):
     resp = client.post("/webhooks/moolre/ussd", json=_ussd_new("s006", "+233551111111"))
     assert resp.status_code == 200
     assert resp.json()["reply"] is True
+
+
+def test_failed_payment_webhook_sends_no_confirmation_or_fee(db, farmer):
+    from fastapi import BackgroundTasks
+
+    from app.models.models import Transaction, TransactionStatus, TransactionType
+    from app.routes.webhooks import _process_payment_payload
+
+    tx = Transaction(
+        farmer_id=farmer["id"],
+        transaction_type=TransactionType.dues,
+        amount=50,
+        status=TransactionStatus.pending,
+        provider_payment_ref="failed-dues-ref",
+    )
+    db.add(tx)
+    db.commit()
+    tasks = BackgroundTasks()
+
+    result = _process_payment_payload(
+        _make_payment_payload("failed-dues-ref", status=0),
+        db,
+        tasks,
+        signature_valid=True,
+    )
+
+    db.refresh(tx)
+    assert tx.status == TransactionStatus.failed
+    assert result["message"] == "Payment failure recorded"
+    assert tasks.tasks == []

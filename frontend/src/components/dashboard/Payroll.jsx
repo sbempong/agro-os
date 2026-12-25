@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { CheckCircle, XCircle, Clock, AlertTriangle } from 'lucide-react'
-import { fetchPayrollSummary, approvePayroll, disbursePayroll, fetchPayrollHistory } from '../../api/payroll'
+import { fetchPayrollSummary, approvePayroll, disbursePayroll, reconcilePayroll, resolvePayout, retryPayroll, fetchPayrollHistory } from '../../api/payroll'
+import { formatWageRate } from '../../utils/pay'
 import UpgradePrompt from './UpgradePrompt'
 import DashboardTableToolbar from './DashboardTableToolbar'
 import DashboardPagination from './DashboardPagination'
@@ -19,8 +20,16 @@ function getMonthStart() {
 const STATUS_BADGE = {
   pending:  { className: 'badge badge-pending', icon: Clock },
   approved: { className: 'badge badge-approved', icon: AlertTriangle },
+  processing: { className: 'badge badge-pending', icon: Clock },
   paid:     { className: 'badge badge-paid', icon: CheckCircle },
   failed:   { className: 'badge badge-failed', icon: XCircle },
+}
+
+function payoutCounts(results) {
+  const count = status => results.filter(r => r.status === status).length
+  const waiting = count('processing')
+  return `${count('paid')} paid, ${count('failed')} failed`
+    + (waiting ? `, ${waiting} awaiting confirmation` : '')
 }
 
 export default function Payroll({ cooperativeId }) {
@@ -34,6 +43,9 @@ export default function Payroll({ cooperativeId }) {
   const [error, setError] = useState(null)
   const [approving, setApproving] = useState(false)
   const [disbursing, setDisbursing] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [resolving, setResolving] = useState(false)
 
   const [expandedPeriod, setExpandedPeriod] = useState(null)
   const [page, setPage] = useState(0)
@@ -62,7 +74,9 @@ export default function Payroll({ cooperativeId }) {
   const paged = summary ? summary.items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) : []
 
   async function handleApprove() {
-    if (!confirm('Approve payroll for this period?')) return
+    const warned = summary.items.filter(item => item.warnings?.length).length
+    const note = warned ? `\n\n${warned} worker(s) have attendance warnings. Approved periods cannot be recalculated.` : ''
+    if (!confirm(`Approve payroll for this period?${note}`)) return
     setApproving(true)
     try {
       await approvePayroll(cooperativeId, periodStart, periodEnd)
@@ -77,12 +91,51 @@ export default function Payroll({ cooperativeId }) {
     setDisbursing(true)
     try {
       const results = await disbursePayroll(cooperativeId, ps, pe)
-      const paid = results.filter(r => r.status === 'paid').length
-      const failed = results.filter(r => r.status === 'failed').length
-      alert(`Disbursement complete: ${paid} paid, ${failed} failed`)
-      loadHistory()
+      alert(`Disbursement complete: ${payoutCounts(results)}`)
     } catch (e) { alert(e.message) }
-    finally { setDisbursing(false) }
+    finally {
+      setDisbursing(false)
+      loadHistory()
+    }
+  }
+
+  async function handleCheckStatus(ps, pe) {
+    setChecking(true)
+    try {
+      alert(`Status checked: ${payoutCounts(await reconcilePayroll(cooperativeId, ps, pe))}`)
+    } catch (e) { alert(e.message) }
+    finally {
+      setChecking(false)
+      loadHistory()
+    }
+  }
+
+  async function handleRetry(ps, pe) {
+    if (!confirm('Send the failed payouts for this period again?')) return
+    setRetrying(true)
+    try {
+      alert(`Retry complete: ${payoutCounts(await retryPayroll(cooperativeId, ps, pe))}`)
+    } catch (e) { alert(e.message) }
+    finally {
+      setRetrying(false)
+      loadHistory()
+    }
+  }
+
+  async function handleResolve(payout, outcome) {
+    const amount = `GHS ${payout.gross_amount.toFixed(2)} for worker #${payout.worker_id}`
+    const reason = window.prompt(outcome === 'paid'
+      ? `Mark ${amount} as paid?\nNo money is sent. Say how you know it arrived:`
+      : `Mark ${amount} as failed?\nIt can then be sent again. Say how you know the worker was not paid:`)
+    if (reason === null) return
+    setResolving(true)
+    try {
+      await resolvePayout(cooperativeId, payout.id, outcome, reason)
+    } catch (e) { alert(e.message) }
+    finally {
+      setResolving(false)
+      loadHistory()
+    }
   }
 
   return (
@@ -121,6 +174,7 @@ export default function Payroll({ cooperativeId }) {
                     <th>Phone</th>
                     <th>Wage Rate</th>
                     <th>Total Hours</th>
+                    <th>Days</th>
                     <th>Shifts</th>
                     <th>Gross Amount</th>
                   </tr>
@@ -128,22 +182,30 @@ export default function Payroll({ cooperativeId }) {
                 <tbody>
                   {paged.map((item) => (
                     <tr key={item.worker_id}>
-                      <td>{item.worker_name}</td>
+                      <td>
+                        {item.worker_name}
+                        {item.warnings?.map(warning => (
+                          <div key={warning} className="text-danger" role="note">
+                            <AlertTriangle size={14} /> {warning}
+                          </div>
+                        ))}
+                      </td>
                       <td>{item.phone}</td>
-                      <td>GHS {item.wage_rate.toFixed(2)}</td>
+                      <td>{formatWageRate(item.wage_rate, item.pay_type)}</td>
                       <td>{item.total_hours}</td>
+                      <td>{item.days_worked}</td>
                       <td>{item.total_shifts}</td>
                       <td><strong>GHS {item.gross_amount.toFixed(2)}</strong></td>
                     </tr>
                   ))}
                   {summary.items.length > 0 && (
                     <tr className="total-row">
-                      <td colSpan={4} /><td><strong>Total</strong></td>
+                      <td colSpan={5} /><td><strong>Total</strong></td>
                       <td><strong>GHS {summary.total_gross.toFixed(2)}</strong></td>
                     </tr>
                   )}
                   {paged.length === 0 && (
-                    <tr><td colSpan={6} className="empty-state">No attendance data for this period</td></tr>
+                    <tr><td colSpan={7} className="empty-state">No attendance data for this period</td></tr>
                   )}
                 </tbody>
               </table>
@@ -177,13 +239,14 @@ export default function Payroll({ cooperativeId }) {
               </tr>
             </thead>
             <tbody>
-              {history.map((period, idx) => {
+              {history.map((period) => {
+                const key = `${period.period_start}_${period.period_end}_${period.status}`
                 const BadgeConfig = STATUS_BADGE[period.status] || STATUS_BADGE.pending
                 const BadgeIcon = BadgeConfig.icon
-                const isExpanded = expandedPeriod === idx
+                const isExpanded = expandedPeriod === key
                 return (
-                  <>
-                    <tr key={idx} className={isExpanded ? 'row-expanded' : ''}>
+                  <Fragment key={key}>
+                    <tr className={isExpanded ? 'row-expanded' : ''}>
                       <td>{period.period_start} &mdash; {period.period_end}</td>
                       <td>
                         <span className={BadgeConfig.className}>
@@ -194,7 +257,7 @@ export default function Payroll({ cooperativeId }) {
                       <td>GHS {period.total_gross.toFixed(2)}</td>
                       <td>{period.paid_at ? new Date(period.paid_at).toLocaleDateString() : '—'}</td>
                       <td>
-                        <button className="btn btn-sm" onClick={() => setExpandedPeriod(isExpanded ? null : idx)}>
+                        <button className="btn btn-sm" onClick={() => setExpandedPeriod(isExpanded ? null : key)}>
                           {isExpanded ? 'Collapse' : 'Details'}
                         </button>
                         {period.status === 'approved' && (
@@ -202,6 +265,20 @@ export default function Payroll({ cooperativeId }) {
                             onClick={() => handleDisburse(period.period_start, period.period_end)}
                             disabled={disbursing}>
                             {disbursing ? '…' : 'Disburse'}
+                          </button>
+                        )}
+                        {period.status === 'processing' && (
+                          <button className="btn btn-sm" style={{ marginLeft: 4 }}
+                            onClick={() => handleCheckStatus(period.period_start, period.period_end)}
+                            disabled={checking}>
+                            {checking ? '…' : 'Check status'}
+                          </button>
+                        )}
+                        {period.status === 'failed' && (
+                          <button className="btn btn-sm" style={{ marginLeft: 4 }}
+                            onClick={() => handleRetry(period.period_start, period.period_end)}
+                            disabled={retrying}>
+                            {retrying ? '…' : 'Retry failed'}
                           </button>
                         )}
                       </td>
@@ -216,10 +293,18 @@ export default function Payroll({ cooperativeId }) {
                         </td>
                         <td colSpan={2}>
                           {p.failure_reason && <span className="text-danger">{p.failure_reason}</span>}
+                          {p.status === 'processing' && (
+                            <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                              <button className="btn btn-sm" disabled={resolving}
+                                onClick={() => handleResolve(p, 'paid')}>Mark paid</button>
+                              <button className="btn btn-sm" disabled={resolving}
+                                onClick={() => handleResolve(p, 'failed')}>Mark failed</button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}
-                  </>
+                  </Fragment>
                 )
               })}
               {history.length === 0 && (

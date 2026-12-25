@@ -34,7 +34,7 @@ export default function Announcements({ cooperativeId, userRole }) {
     if (!title.trim() || !body.trim()) return
     setSubmitting(true)
     try {
-      await createAnnouncement(cooperativeId, {
+      const created = await createAnnouncement(cooperativeId, {
         title: title.trim(),
         body: body.trim(),
         send_sms: sendSMS,
@@ -43,6 +43,7 @@ export default function Announcements({ cooperativeId, userRole }) {
       setBody('')
       setSendSMS(false)
       load()
+      if (sendSMS && created.sms_message) alert(`Announcement posted. ${created.sms_message}`)
     } catch (err) {
       alert(err.message)
     } finally {

@@ -1,4 +1,4 @@
-import { API_URL, apiErrorFromBody, apiFetch, authHeaders, fetchJson } from './config'
+import { API_URL, apiFetch, authHeaders, fetchJson } from './config'
 
 /**
  * Create a farmer identity or attach an existing identity to a cooperative.
@@ -6,40 +6,26 @@ import { API_URL, apiErrorFromBody, apiFetch, authHeaders, fetchJson } from './c
  * @param {object} data - Member identity plus crop/animal production profile.
  */
 export async function createFarmer(data) {
-  const res = await apiFetch(`${API_URL}/farmers/`, {
+  return fetchJson(`${API_URL}/farmers/`, {
     method: 'POST',
     headers: authHeaders(true),
     body: JSON.stringify(data),
-  })
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw apiErrorFromBody(err, res.status, 'Failed to create farmer')
-  }
-  return res.json()
+  }, 'Failed to create farmer')
 }
 
 export async function updateFarmer(farmerId, updates) {
-  const res = await apiFetch(`${API_URL}/farmers/${farmerId}`, {
+  return fetchJson(`${API_URL}/farmers/${farmerId}`, {
     method: 'PUT',
     headers: authHeaders(true),
     body: JSON.stringify(updates),
-  })
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Failed to update member')
-  }
-  return res.json()
+  }, 'Failed to update member')
 }
 
 export async function deactivateFarmer(farmerId) {
-  const res = await apiFetch(`${API_URL}/farmers/${farmerId}`, {
+  await fetchJson(`${API_URL}/farmers/${farmerId}`, {
     method: 'DELETE',
     headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw new Error(err.detail || 'Failed to deactivate member')
-  }
+  }, 'Failed to deactivate member')
 }
 
 /**

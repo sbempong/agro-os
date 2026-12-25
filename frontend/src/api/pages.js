@@ -57,11 +57,11 @@ export function isTruncated(list) {
  * Load a plain-array list endpoint until a short page, up to `maxRows`.
  * These endpoints do not report a total, so check `isTruncated(rows)`.
  */
-export async function fetchEveryRow(path, params = {}, { maxRows = 2000, pageSize = PAGE_SIZE } = {}) {
+export async function fetchEveryRow(path, params = {}, { maxRows = 2000, pageSize = PAGE_SIZE, fallback = '' } = {}) {
   const rows = []
   let page
   do {
-    page = await fetchJson(pageUrl(path, params, rows.length, pageSize), { headers: authHeaders() })
+    page = await fetchJson(pageUrl(path, params, rows.length, pageSize), { headers: authHeaders() }, fallback)
     rows.push(...page)
   } while (page.length === pageSize && rows.length < maxRows)
 

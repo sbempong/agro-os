@@ -114,6 +114,10 @@ npm run api
 npm run dev
 ```
 
+The backend scripts work on Linux, macOS and Windows. `setup:backend` creates
+`.venv` in the repository root and the others use it (see `scripts/backend.mjs`).
+Pass extra arguments after `--`, e.g. `npm run test:backend -- -k auth`.
+
 Additional root scripts:
 
 ```bash

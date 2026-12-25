@@ -5,12 +5,15 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database.db import get_db
+from app.database.errors import conflict_on_duplicate
 from app.dependencies.cooperative_scope import resolve_cooperative_scope
 from app.models.models import AdminAuditLog, Buyer, User
 from app.schemas.market import BuyerCreate, BuyerResponse, BuyerUpdate
 from app.services.auth_service import get_current_user, require_roles
 
 router = APIRouter(prefix="/buyers", tags=["buyers"])
+
+DUPLICATE_NAME = "A buyer with this name already exists"
 
 
 def _scope(user: User | None, cooperative_id: int | None) -> int:
@@ -43,7 +46,8 @@ def create_buyer(
         created_by=_actor(current_user),
     )
     db.add(buyer)
-    db.flush()
+    with conflict_on_duplicate(db, DUPLICATE_NAME):
+        db.flush()
     db.add(
         AdminAuditLog(
             cooperative_id=cooperative_id,
@@ -93,6 +97,8 @@ def update_buyer(
         raise HTTPException(status_code=404, detail="Buyer not found")
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(buyer, key, value.strip() if isinstance(value, str) else value)
+    with conflict_on_duplicate(db, DUPLICATE_NAME):
+        db.flush()
     db.add(
         AdminAuditLog(
             cooperative_id=scoped_id,

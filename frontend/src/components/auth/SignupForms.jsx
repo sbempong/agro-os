@@ -1,5 +1,6 @@
 import React from 'react'
 import { ArrowLeft, ArrowRight, Building2, Mail, MapPin } from 'lucide-react'
+import { PASSWORD_HINT } from '../../utils/password'
 import { AuthError, Field, PasswordField } from './AuthFields'
 
 const SIZE_OPTIONS = [
@@ -219,6 +220,7 @@ export function AccountStep({
         <PasswordField
           label="Password"
           value={password}
+          hint={PASSWORD_HINT}
           onChange={e => onPasswordChange(e.target.value)}
           placeholder="Create a strong password"
           visible={showPassword}

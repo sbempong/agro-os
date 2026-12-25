@@ -12,8 +12,6 @@ from app.dependencies.cooperative_scope import resolve_cooperative_scope
 from app.models.models import (
     AdminAuditLog,
     BuyerPaymentReceipt,
-    ProduceSale,
-    ProduceSaleStatus,
     ReceiptStatus,
     SettlementLine,
     SettlementRun,
@@ -289,15 +287,6 @@ async def reconcile_settlement(
             # The settled payment remains authoritative; failed SMS is logged
             # independently and can be retried without changing finance state.
             pass
-    if settlement.status == SettlementStatus.completed:
-        sale = (
-            db.query(ProduceSale)
-            .filter(ProduceSale.id == settlement.sale_id)
-            .with_for_update()
-            .one()
-        )
-        sale.status = ProduceSaleStatus.settled
-        db.commit()
     return ReconciliationResult(
         settlement=settlement,
         reconciled_line_ids=reconciled,
