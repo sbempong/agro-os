@@ -85,7 +85,7 @@ agro-os/
 
 ### Prerequisites
 
-* Node.js (v18+)
+* Node.js (v22.22.2+)
 * Python (3.10+)
 * Supabase CLI (optional, for local DB management)
 * Payment provider sandbox credentials
@@ -113,6 +113,10 @@ npm run setup:frontend
 npm run api
 npm run dev
 ```
+
+The backend scripts work on Linux, macOS and Windows. `setup:backend` creates
+`.venv` in the repository root and the others use it (see `scripts/backend.mjs`).
+Pass extra arguments after `--`, e.g. `npm run test:backend -- -k auth`.
 
 Additional root scripts:
 

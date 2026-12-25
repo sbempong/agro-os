@@ -1,4 +1,4 @@
-import { API_URL, apiFetch, authHeaders, fetchJson } from './config'
+import { API_URL, authHeaders, fetchJson } from './config'
 
 export async function fetchProductions(cooperativeId = null, productionKind = null) {
   const params = new URLSearchParams({ limit: '100' })
@@ -24,16 +24,9 @@ export function buildProductionPayload(values) {
 }
 
 export async function logProduction(values) {
-  const res = await apiFetch(`${API_URL}/production/`, {
+  return fetchJson(`${API_URL}/production/`, {
     method: 'POST',
     headers: authHeaders(true),
     body: JSON.stringify(buildProductionPayload(values)),
-  })
-
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data.detail || 'Failed to log production')
-  }
-
-  return res.json()
+  }, 'Failed to log production')
 }

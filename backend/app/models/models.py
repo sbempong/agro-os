@@ -29,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.database.db import Base
+from app.database.types import MONEY
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -402,7 +403,7 @@ class Transaction(Base):
         index=True,
     )
     transaction_type = Column(Enum(TransactionType), nullable=False)
-    amount = Column(Float, nullable=False)
+    amount = Column(MONEY, nullable=False)
     currency = Column(String, default="GHS")
     status = Column(Enum(TransactionStatus), default=TransactionStatus.pending)
     # Provider refs
@@ -448,7 +449,7 @@ class Loan(Base):
         nullable=False,
         index=True,
     )
-    amount = Column(Float, nullable=False)
+    amount = Column(MONEY, nullable=False)
     currency = Column(String, default="GHS")
     purpose = Column(Text, nullable=True)
     expected_repayment_date = Column(Date, nullable=True)
@@ -848,7 +849,7 @@ class PendingCheckout(Base):
     )
     plan_key = Column(String, nullable=False)
     band = Column(String, nullable=True)
-    amount = Column(Float, nullable=False)
+    amount = Column(MONEY, nullable=False)
     currency = Column(String, default="GHS")
     organisation = Column(String, nullable=True)
     location = Column(String, nullable=True)

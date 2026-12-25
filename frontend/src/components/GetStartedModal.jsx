@@ -1,6 +1,7 @@
 // src/components/GetStartedModal.jsx
 import { useState } from 'react'
 import { signupAdmin, storeAuthSession } from '../api/auth'
+import { passwordProblem } from '../utils/password'
 
 const STEPS = ['Account', 'Cooperative', 'Done']
 
@@ -27,7 +28,8 @@ export default function GetStartedModal({ onClose, onSignIn, onAuth }) {
     if (step === 0) {
       if (!form.name.trim()) { setErr('Full name is required.'); return }
       if (!form.email.trim()) { setErr('Email is required.'); return }
-      if (form.password.length < 8) { setErr('Password must be at least 8 characters.'); return }
+      const problem = passwordProblem(form.password)
+      if (problem) { setErr(problem); return }
       if (form.password !== form.confirmPassword) { setErr('Passwords do not match.'); return }
     }
     setErr('')

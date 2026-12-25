@@ -23,33 +23,22 @@ export async function fetchCooperativeUsage(cooperativeId) {
 }
 
 export async function updateCooperative(cooperativeId, data) {
-  const res = await apiFetch(`${API_URL}/cooperatives/${cooperativeId}`, {
+  return fetchJson(`${API_URL}/cooperatives/${cooperativeId}`, {
     method: 'PUT',
     headers: authHeaders(true),
     body: JSON.stringify(data)
-  })
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}))
-    throw new Error(errorData.detail || 'Failed to update cooperative')
-  }
-  return res.json()
+  }, 'Failed to update cooperative')
 }
 
 export async function provisionWallet(cooperativeId) {
-  const res = await apiFetch(`${API_URL}/cooperatives/${cooperativeId}/wallet/provision`, {
+  return fetchJson(`${API_URL}/cooperatives/${cooperativeId}/wallet/provision`, {
     method: 'POST',
     headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}))
-    throw new Error(errorData.detail || 'Failed to provision wallet')
-  }
-  return res.json()
+  }, 'Failed to provision wallet')
 }
 
 export async function createSubscriptionCheckout(cooperativeId, planKey, band = null) {
-  const res = await apiFetch(`${API_URL}/subscriptions/checkout`, {
+  return fetchJson(`${API_URL}/subscriptions/checkout`, {
     method: 'POST',
     headers: authHeaders(true),
     body: JSON.stringify({
@@ -57,12 +46,7 @@ export async function createSubscriptionCheckout(cooperativeId, planKey, band = 
       plan_key: planKey,
       band,
     })
-  })
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}))
-    throw new Error(errorData.detail || 'Failed to generate checkout link')
-  }
-  return res.json()
+  }, 'Failed to generate checkout link')
 }
 
 /** Lifecycle view: status, effective plan, days remaining (applies pending transitions). */

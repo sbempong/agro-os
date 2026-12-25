@@ -244,7 +244,10 @@ def test_required_password_change_blocks_api_until_completed(
         json={"new_password": "permanent-password"},
     )
     assert changed.status_code == 200
-    assert client.get("/farmers/", headers=forced_headers).status_code == 200
+    # The old token dies with the temporary password; the response carries a new one.
+    assert client.get("/farmers/", headers=forced_headers).status_code == 401
+    new_headers = {"Authorization": f"Bearer {changed.json()['access_token']}"}
+    assert client.get("/farmers/", headers=new_headers).status_code == 200
 
     assert client.post(
         "/auth/login",
@@ -331,7 +334,7 @@ def test_role_catalogue_matches_enforced_gates(client):
 
     used: set[str] = set()
     for path in (Path(__file__).resolve().parents[1] / "app" / "routes").glob("*.py"):
-        for match in re.finditer(r"require_roles\(([^)]*)\)", path.read_text()):
+        for match in re.finditer(r"require_roles\(([^)]*)\)", path.read_text(encoding="utf-8")):
             used.update(re.findall(r'"([a-z_]+)"', match.group(1)))
     assert used, "expected require_roles gates in app/routes"
     assert used <= ALL_ROLES, f"roles gated but not grantable: {used - ALL_ROLES}"

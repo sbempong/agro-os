@@ -1,9 +1,11 @@
+import logging
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.database.db import get_db
+from app.middleware.rate_limit import enforce_login_limits, record_login_success
 from app.models.models import AdminAuditLog, Cooperative, PendingCheckout, User
 from app.auth.roles import (
     COOP_ROLES,
@@ -36,7 +38,10 @@ from app.schemas.auth import (
 )
 from app.services import staff_email_service
 from app.services.providers.factory import get_email_provider
+from app.services.ussd_codes import assign_ussd_code
 from app.services.auth_service import (
+    email_registered,
+    find_user_by_email,
     generate_reset_or_invite_token,
     get_current_user,
     get_optional_user,
@@ -52,6 +57,8 @@ from app.services.auth_service import (
     verify_password,
 )
 
+logger = logging.getLogger("agroos.auth")
+
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
@@ -62,7 +69,7 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
     Returns a JWT access token immediately so the user is logged in right away.
     """
     # 1. Check email not already taken
-    if db.query(User).filter(User.email == data.email).first():
+    if email_registered(db, data.email):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     resolved_plan = data.subscription_plan
@@ -103,7 +110,7 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
         # Paid checkout: first billing period starts now.
         subscription_expires_at = datetime.utcnow() + timedelta(days=lifecycle.PERIOD_DAYS)
     else:
-        # Free signup: time-boxed Growth trial, then the free tier.
+        # Free signup: time-boxed trial (Growth or Solo), then the free tier.
         subscription_status = lifecycle.STATUS_TRIAL
         subscription_expires_at = datetime.utcnow() + timedelta(days=lifecycle.TRIAL_DAYS)
 
@@ -111,12 +118,6 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
     description = None
     if resolved_member_count:
         description = f"Approximate member count: {resolved_member_count}"
-
-    import random
-    while True:
-        code = f"{random.randint(1000, 9999)}"
-        if not db.query(Cooperative).filter(Cooperative.ussd_code == code).first():
-            break
 
     new_coop = Cooperative(
         name=resolved_name,
@@ -128,7 +129,6 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
         organization_type=resolved_org_type,
         subscription_status=subscription_status,
         subscription_expires_at=subscription_expires_at,
-        ussd_code=code,
     )
 
     from app.services.providers.factory import get_payment_provider
@@ -139,11 +139,13 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
         )
         if moolre_result.get("success"):
             new_coop.wallet_account_id = moolre_result.get("account_number")
-    except Exception as e:
-        print(f"Warning: Failed to automatically create Moolre sub-wallet: {e}")
+    except Exception:
+        # Signup must not depend on the provider; the wallet can be provisioned later.
+        logger.warning("Automatic wallet creation failed during signup", exc_info=True)
 
     db.add(new_coop)
     db.flush()  # get the ID without committing yet
+    assign_ussd_code(db, new_coop)
 
     # 3. Create the admin user linked to that cooperative
     new_user = User(
@@ -195,8 +197,7 @@ def register(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin")),
 ):
-    db_user = db.query(User).filter(User.email == user_in.email).first()
-    if db_user:
+    if email_registered(db, user_in.email):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     workspace = None
@@ -322,15 +323,19 @@ def update_user(
 
 
 @router.post("/login", response_model=Token)
-def login(user_in: UserLogin, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == user_in.email).first()
-    if not user or not user.is_active or not verify_password(user_in.password, user.hashed_password):
+def login(user_in: UserLogin, request: Request, db: Session = Depends(get_db)):
+    enforce_login_limits(request, user_in.email)
+    user = find_user_by_email(db, user_in.email)
+    # Always runs, even for unknown users, so timing does not reveal who exists.
+    password_ok = verify_password(user_in.password, user.hashed_password if user else None)
+    if not user or not user.is_active or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    record_login_success(request, user_in.email)
     session = session_response(db, user)
     db.commit()
     return {
@@ -436,7 +441,7 @@ def password_reset_request(data: PasswordResetRequest, db: Session = Depends(get
     interim ``log`` adapter it is written to the backend log (#248)."""
     channel = get_email_provider().channel
     delivered = channel != "log"
-    user = db.query(User).filter(User.email == data.email).first()
+    user = find_user_by_email(db, data.email)
     if user and user.is_active:
         user.reset_token = generate_reset_or_invite_token()
         user.reset_token_expires_at = datetime.utcnow() + timedelta(minutes=15)
@@ -454,15 +459,25 @@ def password_reset_request(data: PasswordResetRequest, db: Session = Depends(get
         )
     return {"message": message, "channel": channel, "delivered": delivered}
 
+def _set_password(user: User, password: str) -> None:
+    """Store a password chosen by the account owner and spend every outstanding
+    link that could still set another one. Someone who was invited but asks for
+    a reset instead has proven the same mailbox, so either link activates them.
+    """
+    user.hashed_password = get_password_hash(password)
+    user.must_change_password = False
+    user.reset_token = None
+    user.reset_token_expires_at = None
+    user.invite_token = None
+    user.invite_token_expires_at = None
+
+
 @router.post("/password-reset-confirm", status_code=200)
 def password_reset_confirm(data: PasswordResetConfirm, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.reset_token == data.reset_token).first()
     if not user or not reset_token_valid(user):
         raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
-    user.hashed_password = get_password_hash(data.new_password)
-    user.reset_token = None
-    user.reset_token_expires_at = None
-    user.must_change_password = False
+    _set_password(user, data.new_password)
     revoke_user_refresh_tokens(db, user.id)
     db.commit()
     return {"message": "Password has been reset successfully."}
@@ -476,8 +491,14 @@ def change_password(
 ):
     if current_user is None:
         raise HTTPException(status_code=401, detail="Authentication required")
-    current_user.hashed_password = get_password_hash(data.new_password)
-    current_user.must_change_password = False
+    # A forced first change follows a login with the temporary password.
+    # 400 rather than 401: the session is fine, so clients must not end it.
+    if not current_user.must_change_password:
+        if not data.current_password:
+            raise HTTPException(status_code=400, detail="Enter your current password.")
+        if not verify_password(data.current_password, current_user.hashed_password):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    _set_password(current_user, data.new_password)
     # Other devices holding refresh tokens must sign in again with the new password.
     revoke_user_refresh_tokens(db, current_user.id)
     db.flush()
@@ -492,7 +513,7 @@ def invite_user(
     db: Session = Depends(get_db),
     current_user: User | None = Depends(require_roles("admin")),
 ):
-    if db.query(User).filter(User.email == data.email).first():
+    if email_registered(db, data.email):
         raise HTTPException(status_code=409, detail="Email already registered")
     workspace = None
     if current_user and current_user.cooperative_id:
@@ -549,9 +570,6 @@ def accept_invite(data: AcceptInviteRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.invite_token == data.invite_token).first()
     if not user or not invite_token_valid(user):
         raise HTTPException(status_code=400, detail="Invalid or expired invite token.")
-    user.hashed_password = get_password_hash(data.password)
-    user.invite_token = None
-    user.invite_token_expires_at = None
-    user.must_change_password = False
+    _set_password(user, data.password)
     db.commit()
     return {"message": "Account activated. You may now login."}

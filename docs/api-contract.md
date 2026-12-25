@@ -78,12 +78,14 @@ When the database is seeded, Agro-AI assessments are built from DB farmer record
 | Wallet balance | GET | `/transactions/provider/wallet-balance` | Provider wallet object (`/transactions/moolre/wallet-balance` is a legacy alias) |
 | Wallet transactions | GET | `/transactions/provider/account-transactions` | Provider transaction list (`/transactions/moolre/account-transactions` is a legacy alias) |
 | Webhook audit | GET | `/transactions/webhook-events` | `PaymentWebhookEventResponse[]` |
-| Reconcile payment | POST | `/transactions/{transaction_id}/reconcile` | Reconciliation result |
+| Reconcile payment | POST | `/transactions/{transaction_id}/reconcile` | `{transaction, provider_status, reference, outcome, needs_review}`. `outcome` is `completed`, `failed`, `unchanged`, `pending` or `amount_mismatch`. 502 when the provider cannot be reached |
 
 **TransactionResponse** statuses: `pending`, `completed`, `failed`. Channel `13` = MoMo.
 Pending collections also expose `customer_action` (`initiating`, `otp`,
-`processing_otp`, `approval`, or `none`), `action_expires_at`, and
-`initiation_channel`. Production debits originate only from the farmer's
+`processing_otp`, `approval`, `expired`, or `none`), `action_expires_at`, and
+`initiation_channel`. An `expired` payment is `failed`, but becomes `completed`
+if the provider confirms it later. Each `GET /transactions/` asks the provider
+about at most 10 overdue payments. Production debits originate only from the farmer's
 signed USSD session. The dashboard never initiates a debit or accepts an OTP.
 
 ### Loans, Production, SMS
@@ -96,6 +98,15 @@ signed USSD session. The dashboard never initiates a debit or accepts an OTP.
 | Send repayment reminder | POST | `/loans/{loan_id}/reminders` |
 | Production tab | GET | `/production/` |
 | SMS tab | GET/POST | `/communications/logs`, `/communications/sms/broadcast` |
+
+`POST /loans/{loan_id}/disburse` returns the loan still `approved` when the
+transfer is not confirmed yet; check `/loans/{loan_id}/disbursement-status`.
+With `MAX_LOAN_AMOUNT` set, larger requests and approvals are refused. With
+`REQUIRE_SEPARATE_LOAN_DISBURSER=true`, the approver gets 409 on disburse.
+
+`POST /settlements/{id}/disburse` and `/retry-failed` return 409 when a deducted
+loan was repaid in the meantime. The settlement is then back in `draft` with
+corrected amounts and must be submitted and approved again.
 
 Members use `production_focus` (`crop`, `animal`, or `mixed`). Animal and mixed
 members may include `animal_type` and `animal_scale`; legacy `crop_type` and
@@ -179,11 +190,13 @@ link is non-reusable. The payment webhook resolves the provider's
   intent-backed payments. References issued before intents existed
   (`sub_upg_<coop>_<plan>_<ts>_<band>`) are still accepted via a legacy path.
 
+A wrong amount on a `pre_checkout` payment is recorded the same way.
 `pre_checkout` intents move `pending → paid` on webhook and `paid → consumed`
 when signup redeems them with `checkout_ref`.
 
-**Lifecycle.** Free signups start a 14-day Growth trial (`subscription_status =
-trial`, plan stays `starter`); paid periods are 30 days with a 7-day grace
+**Lifecycle.** Free signups start a 14-day trial (Growth for a
+cooperative, Solo for a solo farm; `subscription_status = trial`, plan stays
+`starter`); paid periods are 30 days with a 7-day grace
 period (`past_due`) before `expired`. Limits and feature gates always use the
 *effective* plan from `subscription_lifecycle.effective_plan_key`, never the
 raw `subscription_plan` column. Routes that need a live paid plan use
@@ -256,6 +269,7 @@ crop columns.
 | Accept invite | POST | `/auth/accept-invite` |
 | Request password reset | POST | `/auth/password-reset-request` |
 | Confirm password reset | POST | `/auth/password-reset-confirm` |
+| Change password | POST | `/auth/change-password` |
 
 `POST /auth/login` (and signup / refresh / org switch) returns
 `{access_token, refresh_token, token_type, expires_in, user, cooperative_name,
@@ -263,8 +277,15 @@ organization_type, password_change_required}`. Access tokens last 60 minutes
 in production (7 days in development unless `ACCESS_TOKEN_EXPIRE_MINUTES` is
 set; production refuses >24h). The dashboard stores the opaque
 `refresh_token` and exchanges it at `POST /auth/refresh` (rotation: the
-presented token is revoked; replaying it revokes the user's whole family).
+presented token is revoked; replaying it revokes the user's whole family,
+except within 30 seconds of the rotation, when it only returns 401).
 `POST /auth/logout` revokes the presented refresh token.
+
+`POST /auth/change-password` takes `{current_password, new_password}` and
+returns new tokens; `current_password` may be omitted only while
+`password_change_required` is true. A password change or reset invalidates
+access tokens already issued. New passwords must be at least 8 characters and
+at most 72 bytes; violations return 422.
 
 Invite and reset links are delivered through the `EmailProvider` port
 (`EMAIL_PROVIDER=log` writes the link to the backend log and returns it to

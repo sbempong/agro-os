@@ -6,7 +6,7 @@ Rules-based scoring formula (transparent / explainable for MVP).
 Weights (sum = 1.0):
   Payment Compliance  0.40  – dues paid on time
   Production History  0.25  – production completion rate + reported output
-  Loan Repayment      0.20  – loans repaid vs. disbursed
+  Loan Repayment      0.20  – loans repaid vs. loans overdue
   Attendance          0.15  – cooperative meetings / training attended
 
 Score range: 0 – 100
@@ -162,10 +162,11 @@ class TrustScoreService:
     @staticmethod
     def _loan_repayment(farmer_id: int, db: Session) -> float:
         """
-        Ratio of repaid loans to total disbursed loans.
-        75 (low-risk default) if no loan history.
+        Repaid loans as a percentage of loans repaid or overdue.
+        A loan that is not due yet says nothing either way, so it is left out.
+        75 (low-risk default) if no loan has been repaid or fallen overdue.
         """
-        disbursed_loans = (
+        loans = (
             db.query(Loan)
             .filter(
                 Loan.farmer_id == farmer_id,
@@ -173,10 +174,11 @@ class TrustScoreService:
             )
             .all()
         )
-        if not disbursed_loans:
+        repaid = sum(1 for ln in loans if ln.status == LoanStatus.repaid)
+        overdue = sum(1 for ln in loans if ln.due_state == "overdue")
+        if not repaid + overdue:
             return 75.0
-        repaid = sum(1 for ln in disbursed_loans if ln.status == LoanStatus.repaid)
-        return (repaid / len(disbursed_loans)) * 100
+        return repaid / (repaid + overdue) * 100
 
     @staticmethod
     def _attendance(farmer_id: int, db: Session) -> float:

@@ -19,8 +19,10 @@ FastAPI JWTs and are not Supabase Auth JWTs, so direct SQL/API access using the
 Supabase `authenticated` role is unsupported.
 
 The M5 policies in `008_m5_rls_policies.sql` intentionally grant access only to
-`service_role`; browser roles fail closed. These reference policies are not
-installed by Alembic and do not protect an owner/superuser backend connection,
+`service_role`; browser roles fail closed. Alembic migration 026 switches RLS on
+for every table without policies, which closes Supabase's REST API to browser
+roles. The reference policies themselves are not installed by Alembic and do
+not protect an owner/superuser backend connection,
 because PostgreSQL owners and superusers can bypass RLS. Current tenant
 isolation is enforced by authenticated FastAPI cooperative-scope checks and
 requires `AUTH_ENABLED=true` in production.

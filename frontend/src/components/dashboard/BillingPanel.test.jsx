@@ -148,6 +148,12 @@ describe('BillingPanel', () => {
     expect((await screen.findByRole('button', { name: 'Pay GHS 299' })).disabled).toBe(false)
   })
 
+  it('names the plan a solo farm is trialling', async () => {
+    setup({ status: { plan_key: 'starter', band: null, status: 'trial', effective_plan_key: 'solo', expires_at: '2026-10-01T00:00:00', days_remaining: 9, paid_access: true } })
+    expect(await screen.findByText(/Solo Farm trial · 9 days left/)).toBeTruthy()
+    expect(screen.queryByText(/Growth trial/)).toBeNull()
+  })
+
   it('downgrade to the free plan uses the cooperative update endpoint', async () => {
     setup({ status: activeGrowth })
     cooperativesApi.updateCooperative.mockResolvedValue({})

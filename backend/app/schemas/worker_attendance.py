@@ -1,14 +1,14 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AttendanceCreate(BaseModel):
     worker_id: int
     work_task_id: Optional[int] = None
     date: date
-    hours_worked: Optional[float] = None
+    hours_worked: Optional[float] = Field(default=None, ge=0, le=24)
     shift: Literal["morning", "afternoon", "full_day"]
     notes: Optional[str] = None
 

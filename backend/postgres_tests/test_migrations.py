@@ -162,7 +162,7 @@ def test_migrations_adopt_fresh_metadata_and_harden_existing_rows():
         _run_stamp(config, engine, schema, "004_user_active")
         _run_upgrade(config, engine, schema)
         assert ScriptDirectory.from_config(config).get_heads() == [
-            "023_mixed_commerce"
+            "026_exact_money_and_rls"
         ]
 
         columns = {
@@ -306,6 +306,73 @@ def test_migrations_adopt_fresh_metadata_and_harden_existing_rows():
                     "worker_id": foreign_worker_id,
                 },
             )
+    finally:
+        engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True, if_exists=True))
+        admin_engine.dispose()
+        if original_database_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = original_database_url
+        get_settings.cache_clear()
+
+
+def test_exact_money_and_row_level_security():
+    schema = f"agro_money_{uuid4().hex}"
+    original_database_url = os.environ.get("DATABASE_URL")
+    admin_engine = create_engine(DATABASE_URL)
+    engine = _engine_for_schema(DATABASE_URL, schema)
+    config = _config(engine.url.render_as_string(hide_password=False))
+    try:
+        _reset_schema(admin_engine, schema)
+        _create_metadata(engine, schema)
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE workers ALTER COLUMN wage_rate TYPE double precision")
+            )
+            connection.execute(
+                text("INSERT INTO cooperatives (id, name, subscription_plan) VALUES (1, 'C', 'starter')")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO workers (cooperative_id, name, phone, wage_rate, pay_type) "
+                    "VALUES (1, 'W', '0240000001', 0.1::float8 + 0.2::float8, 'hourly')"
+                )
+            )
+            connection.execute(
+                text("INSERT INTO farmers (name, phone, email) VALUES ('F', '0240000009', '')")
+            )
+        _run_stamp(config, engine, schema, "025_payroll_pay_rules")
+        _run_upgrade(config, engine, schema)
+
+        with engine.connect() as connection:
+            assert (
+                connection.execute(text("SELECT wage_rate::text FROM workers")).scalar_one()
+                == "0.30"
+            )
+            assert connection.execute(text("SELECT email FROM farmers")).scalar_one() is None
+            # A later migration that adds a table must switch RLS on for it too.
+            unprotected = connection.execute(
+                text(
+                    "SELECT relname FROM pg_class WHERE relkind IN ('r', 'p') "
+                    "AND relnamespace = current_schema()::regnamespace "
+                    "AND NOT relrowsecurity"
+                )
+            ).scalars()
+            assert list(unprotected) == []
+        # The application's own role keeps reading and writing.
+        with engine.begin() as connection:
+            updated = connection.execute(text("UPDATE workers SET name = 'X'"))
+            assert updated.rowcount == 1
+
+        with engine.connect() as connection:
+            config.attributes["connection"] = connection
+            command.downgrade(config, "025_payroll_pay_rules")
+            config.attributes.pop("connection", None)
+            connection.commit()
+        types = {c["name"]: c["type"] for c in inspect(engine).get_columns("workers")}
+        assert str(types["wage_rate"]) == "DOUBLE PRECISION"
     finally:
         engine.dispose()
         with admin_engine.begin() as connection:

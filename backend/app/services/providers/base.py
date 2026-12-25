@@ -50,7 +50,12 @@ class PaymentProvider(ABC):
         account_number: str | None = None,
         id_type: str = "1",
     ) -> dict:
-        """Check status of a transfer/disbursement."""
+        """Check status of a transfer/disbursement.
+
+        ``status`` is completed, failed or pending. ``answered`` is true only
+        when the provider replied about this transfer, and ``in_progress`` when
+        it said the transfer is still under way.
+        """
         ...
 
     @abstractmethod
@@ -130,7 +135,11 @@ class SmsProvider(ABC):
 
     @abstractmethod
     async def send_sms(self, *, recipient: str, message: str) -> dict:
-        """Send a single SMS."""
+        """Send a single SMS.
+
+        A failed result carries ``outcome_unknown`` when the message may have
+        been sent anyway.
+        """
         ...
 
     @abstractmethod

@@ -308,3 +308,26 @@ def test_recorded_attendance_moves_trust_score_attendance_factor(client, farmer)
     assert updated.status_code == 200
     assert updated.json()["attendance"] == 75.0
     assert updated.json()["score"] != baseline.json()["score"]
+
+
+def test_members_without_an_email_do_not_clash(client, db, cooperative):
+    """The edit form sends "" when there is no email, and emails are unique."""
+    from app.models.models import CooperativeMembership
+
+    ids = []
+    for number in (1, 2, 3):
+        response = client.post(
+            "/farmers/",
+            json={
+                "name": f"Member {number}",
+                "phone": f"+23355100030{number}",
+                "email": "" if number > 1 else None,
+                "cooperative_id": cooperative["id"],
+            },
+        )
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+    for member_id in ids:
+        response = client.put(f"/farmers/{member_id}", json={"email": "", "location": "Ho"})
+        assert response.status_code == 200, response.text
+        assert db.get(CooperativeMembership, member_id).farmer.email is None
