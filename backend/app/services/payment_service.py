@@ -10,6 +10,7 @@ from app.models.models import (
     TransactionStatus,
     TransactionType,
 )
+from app.services.settlement_service import SettlementService
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,19 @@ def process_payment_event(event: PaymentEvent, db) -> dict:
         TransactionStatus.failed,
     ):
         return {"status": "duplicate", "transaction_id": tx.id}
+
+    if (
+        tx.transaction_type == TransactionType.settlement_payout
+        and tx.settlement_line_id
+    ):
+        SettlementService.finalize_payout(
+            db, tx, succeeded=target_status == TransactionStatus.completed
+        )
+        return {
+            "status": "processed",
+            "transaction_id": tx.id,
+            "new_status": tx.status.value,
+        }
 
     if event.status == "success":
         tx.status = TransactionStatus.completed
