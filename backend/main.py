@@ -118,6 +118,12 @@ async def lifespan(app: FastAPI):
     app_env = runtime_settings.app_env.lower()
     on_render = os.getenv("RENDER", "").lower() in {"true", "1", "yes"}
 
+    if not runtime_settings.client_address_is_reliable:
+        logger.warning(
+            "TRUSTED_PROXY_HOPS is not set: rate limits treat all visitors as one client "
+            "and per-account login limits are off (see docs/deployment.md)"
+        )
+
     if runtime_settings.auto_migrate_on_startup and not on_render:
         # create_all is local/dev convenience only — it contends on enum/table
         # locks when multiple Render services share one Postgres database.
@@ -183,14 +189,6 @@ else:
         _origins.extend([o.strip() for o in settings.cors_origins.split(",") if o.strip()])
     _allow_credentials = True
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_origins,
-    allow_origin_regex=_vercel_preview_origin_regex,
-    allow_credentials=_allow_credentials,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.add_middleware(RouteRateLimitMiddleware)
 
 
@@ -215,6 +213,18 @@ async def optional_admin_auth(request: Request, call_next):
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
     return await call_next(request)
+
+
+# Added last so it wraps everything above: without CORS headers a browser hides
+# the 401s and 429s those layers return and reports a network error instead.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins,
+    allow_origin_regex=_vercel_preview_origin_regex,
+    allow_credentials=_allow_credentials,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # Register all routers
 app.include_router(auth.router)

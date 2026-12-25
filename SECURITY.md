@@ -149,9 +149,16 @@ defense-in-depth layer are listed there under *Future work*.
 ## Rate Limits
 
 Abuse-sensitive POST routes use per-client, one-minute limits: login 10,
-webhook callbacks 120, SMS sends 5, and dues collection 10. A rejected
-request returns HTTP 429 with `Retry-After`. Limits can be adjusted with the
-`RATE_LIMIT_*` environment variables; health probes are always exempt.
+webhook callbacks 120, SMS sends 5, dues collection 10, session refresh 60, and
+10 each for signup, password reset, invites, change-password and pre-checkout.
+Login attempts on one account are also limited over 15 minutes: 10 per address
+and 100 in total, with addresses that signed in to it recently exempt from the
+total so the owner is not locked out. A rejected request returns HTTP 429 with
+`Retry-After`. Limits can be adjusted with the `RATE_LIMIT_*` environment
+variables; health probes are always exempt.
+
+Behind a proxy, set `TRUSTED_PROXY_HOPS` so clients are told apart; see
+[docs/deployment.md](docs/deployment.md). Counters are kept in each process.
 
 ## Data Privacy
 

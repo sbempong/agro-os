@@ -3,7 +3,7 @@ import os
 from functools import lru_cache
 from typing import ClassVar
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 _DEFAULT_SECRET_KEY = "your-secret-key-change-in-production"
@@ -38,6 +38,18 @@ class Settings(BaseSettings):
     rate_limit_webhook_per_minute: int = 120
     rate_limit_sms_per_minute: int = 5
     rate_limit_dues_per_minute: int = 10
+    # Applied separately to each of: signup, password reset request/confirm,
+    # invite, accept-invite, change-password and pre-checkout.
+    rate_limit_auth_per_minute: int = 10
+    # Higher: every open dashboard refreshes routinely.
+    rate_limit_refresh_per_minute: int = 60
+    # Login attempts per 15 minutes for one account: from a single address, and
+    # from all addresses that have not recently signed in to it.
+    rate_limit_login_per_account_ip: int = 10
+    rate_limit_login_per_account: int = 100
+    # How many reverse proxies in front of the app append to X-Forwarded-For.
+    # 0 ignores the header and uses the socket peer. See docs/deployment.md.
+    trusted_proxy_hops: int = Field(default=0, ge=0)
 
     # Staff session lifetime (#248). Access tokens are short-lived; the
     # frontend refreshes them silently via ``POST /auth/refresh``. Leave
@@ -129,6 +141,12 @@ class Settings(BaseSettings):
         value like ``Production`` cannot slip past one check and not another.
         """
         return self.app_env.strip().lower() in ("production", "prod")
+
+    @property
+    def client_address_is_reliable(self) -> bool:
+        """False on Render until TRUSTED_PROXY_HOPS is set: the socket peer is
+        then Render's proxy, so all visitors look like one client."""
+        return self.trusted_proxy_hops > 0 or not _running_on_render()
 
     PRODUCTION_ACCESS_TOKEN_MINUTES: ClassVar[int] = 60
     DEVELOPMENT_ACCESS_TOKEN_MINUTES: ClassVar[int] = 60 * 24 * 7

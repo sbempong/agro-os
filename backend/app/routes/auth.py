@@ -1,10 +1,11 @@
 import logging
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.database.db import get_db
+from app.middleware.rate_limit import enforce_login_limits, record_login_success
 from app.models.models import AdminAuditLog, Cooperative, PendingCheckout, User
 from app.auth.roles import (
     COOP_ROLES,
@@ -327,7 +328,8 @@ def update_user(
 
 
 @router.post("/login", response_model=Token)
-def login(user_in: UserLogin, db: Session = Depends(get_db)):
+def login(user_in: UserLogin, request: Request, db: Session = Depends(get_db)):
+    enforce_login_limits(request, user_in.email)
     user = find_user_by_email(db, user_in.email)
     # Always runs, even for unknown users, so timing does not reveal who exists.
     password_ok = verify_password(user_in.password, user.hashed_password if user else None)
@@ -338,6 +340,7 @@ def login(user_in: UserLogin, db: Session = Depends(get_db)):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    record_login_success(request, user_in.email)
     session = session_response(db, user)
     db.commit()
     return {

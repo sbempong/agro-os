@@ -370,3 +370,11 @@ def test_replay_within_the_grace_window_does_not_end_the_session(client, db, aut
     assert replay.status_code == 401
     assert "refresh_token" not in replay.json()
     assert client.post("/auth/refresh", json={"refresh_token": new}).status_code == 200
+
+
+def test_browser_can_read_middleware_rejections(client, auth_enabled):
+    """Without CORS headers the dashboard sees a network error, not a 401."""
+    origin = "http://localhost:5173"
+    response = client.get("/farmers/", headers={"Origin": origin})
+    assert response.status_code == 401
+    assert response.headers["access-control-allow-origin"] == origin
