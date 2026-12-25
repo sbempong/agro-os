@@ -78,12 +78,14 @@ When the database is seeded, Agro-AI assessments are built from DB farmer record
 | Wallet balance | GET | `/transactions/provider/wallet-balance` | Provider wallet object (`/transactions/moolre/wallet-balance` is a legacy alias) |
 | Wallet transactions | GET | `/transactions/provider/account-transactions` | Provider transaction list (`/transactions/moolre/account-transactions` is a legacy alias) |
 | Webhook audit | GET | `/transactions/webhook-events` | `PaymentWebhookEventResponse[]` |
-| Reconcile payment | POST | `/transactions/{transaction_id}/reconcile` | Reconciliation result |
+| Reconcile payment | POST | `/transactions/{transaction_id}/reconcile` | `{transaction, provider_status, reference, outcome, needs_review}`. `outcome` is `completed`, `failed`, `unchanged`, `pending` or `amount_mismatch`. 502 when the provider cannot be reached |
 
 **TransactionResponse** statuses: `pending`, `completed`, `failed`. Channel `13` = MoMo.
 Pending collections also expose `customer_action` (`initiating`, `otp`,
-`processing_otp`, `approval`, or `none`), `action_expires_at`, and
-`initiation_channel`. Production debits originate only from the farmer's
+`processing_otp`, `approval`, `expired`, or `none`), `action_expires_at`, and
+`initiation_channel`. An `expired` payment is `failed`, but becomes `completed`
+if the provider confirms it later. Each `GET /transactions/` asks the provider
+about at most 10 overdue payments. Production debits originate only from the farmer's
 signed USSD session. The dashboard never initiates a debit or accepts an OTP.
 
 ### Loans, Production, SMS
@@ -96,6 +98,15 @@ signed USSD session. The dashboard never initiates a debit or accepts an OTP.
 | Send repayment reminder | POST | `/loans/{loan_id}/reminders` |
 | Production tab | GET | `/production/` |
 | SMS tab | GET/POST | `/communications/logs`, `/communications/sms/broadcast` |
+
+`POST /loans/{loan_id}/disburse` returns the loan still `approved` when the
+transfer is not confirmed yet; check `/loans/{loan_id}/disbursement-status`.
+With `MAX_LOAN_AMOUNT` set, larger requests and approvals are refused. With
+`REQUIRE_SEPARATE_LOAN_DISBURSER=true`, the approver gets 409 on disburse.
+
+`POST /settlements/{id}/disburse` and `/retry-failed` return 409 when a deducted
+loan was repaid in the meantime. The settlement is then back in `draft` with
+corrected amounts and must be submitted and approved again.
 
 Members use `production_focus` (`crop`, `animal`, or `mixed`). Animal and mixed
 members may include `animal_type` and `animal_scale`; legacy `crop_type` and
@@ -179,6 +190,7 @@ link is non-reusable. The payment webhook resolves the provider's
   intent-backed payments. References issued before intents existed
   (`sub_upg_<coop>_<plan>_<ts>_<band>`) are still accepted via a legacy path.
 
+A wrong amount on a `pre_checkout` payment is recorded the same way.
 `pre_checkout` intents move `pending → paid` on webhook and `paid → consumed`
 when signup redeems them with `checkout_ref`.
 

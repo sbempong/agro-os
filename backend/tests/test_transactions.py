@@ -78,7 +78,12 @@ def test_transaction_receipt_and_reconciliation(client, db, transaction):
     with patch(
         "app.services.providers.moolre_adapter.MoolrePaymentAdapter.payment_status",
         new_callable=AsyncMock,
-        return_value={"success": True, "status": "completed", "raw": {}},
+        return_value={
+            "success": True,
+            "status": "completed",
+            "amount": "50.00",
+            "raw": {},
+        },
     ):
         reconciled = client.post(f"/transactions/{tx.id}/reconcile")
 

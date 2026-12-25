@@ -45,6 +45,7 @@ from app.services.loan_disbursement_service import (
 )
 from app.services.loan_ledger import latest_loan_transaction as _latest_loan_transaction
 from app.services.loan_repayment_service import start_farmer_loan_repayment
+from app.services.loan_request_service import loan_limit_error
 
 # AgroCredit is a Growth-tier feature: every loan endpoint requires the
 # caller's cooperative plan to include "loans" (403 feature_not_in_plan).
@@ -115,6 +116,10 @@ def create_loan(
     if not farmer:
         raise HTTPException(status_code=404, detail="Farmer not found")
     enforce_cooperative_scope(current_user, farmer.cooperative_id)
+
+    limit_error = loan_limit_error(loan_in.amount)
+    if limit_error:
+        raise HTTPException(status_code=422, detail=limit_error)
 
     loan = Loan(**loan_in.model_dump(), request_channel="legacy_api")
     db.add(loan)
@@ -232,6 +237,9 @@ def approve_loan(
             status_code=409,
             detail=f"Cannot approve loan in '{loan.status}' state. Must be 'requested'.",
         )
+    limit_error = loan_limit_error(loan.amount)
+    if limit_error:
+        raise HTTPException(status_code=409, detail=limit_error)
     repayment_date = approval.expected_repayment_date
     if repayment_date is None:
         if get_settings().app_env.lower() not in ("test", "testing"):
@@ -269,7 +277,7 @@ async def reject_loan(
     current_user: User | None = Depends(require_roles("admin", "finance_officer")),
 ):
     """Reject a requested loan."""
-    loan = _get_loan_or_404(loan_id, db, current_user)
+    loan = _get_loan_or_404(loan_id, db, current_user, lock=True)
     if loan.status != LoanStatus.requested:
         raise HTTPException(
             status_code=409,
@@ -385,6 +393,15 @@ async def disburse_loan(
         raise HTTPException(
             status_code=409,
             detail=f"Cannot disburse loan in '{loan.status}' state. Must be 'approved'.",
+        )
+    if (
+        get_settings().require_separate_loan_disburser
+        and current_user is not None
+        and loan.approved_by == str(current_user.id)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The person who approved a loan cannot also disburse it.",
         )
 
     farmer = db.query(Farmer).filter(Farmer.id == loan.farmer_id).first()
