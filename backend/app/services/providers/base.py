@@ -135,7 +135,11 @@ class SmsProvider(ABC):
 
     @abstractmethod
     async def send_sms(self, *, recipient: str, message: str) -> dict:
-        """Send a single SMS."""
+        """Send a single SMS.
+
+        A failed result carries ``outcome_unknown`` when the message may have
+        been sent anyway.
+        """
         ...
 
     @abstractmethod

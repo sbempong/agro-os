@@ -12,8 +12,6 @@ from app.dependencies.cooperative_scope import resolve_cooperative_scope
 from app.models.models import (
     CommunicationLog,
     Cooperative,
-    CooperativeMembership,
-    MembershipStatus,
     User,
 )
 from app.schemas.schemas import (
@@ -24,7 +22,6 @@ from app.schemas.schemas import (
 )
 from app.services.auth_service import get_current_user, require_roles
 from app.services.communications_service import CommunicationsService
-from app.services import entitlements
 from app.services.providers.factory import get_sms_provider
 
 router = APIRouter(prefix="/communications", tags=["communications"])
@@ -48,7 +45,8 @@ async def broadcast_sms(
 ):
     """
     Send a free-form SMS broadcast to all active members of a cooperative.
-    Message must be ≤ 160 characters (enforced by schema).
+    Message must be ≤ 160 characters (enforced by schema). Answers 403 when the
+    monthly SMS quota cannot cover every member who agreed to receive SMS.
     """
     settings = get_settings()
     scoped_id = resolve_cooperative_scope(
@@ -56,26 +54,9 @@ async def broadcast_sms(
         cooperative_id=request.cooperative_id,
         settings=settings,
     )
-    coop = (
-        db.query(Cooperative)
-        .filter(Cooperative.id == scoped_id)
-        .with_for_update()
-        .first()
-    )
+    coop = db.query(Cooperative).filter(Cooperative.id == scoped_id).first()
     if not coop:
         raise HTTPException(status_code=404, detail="Cooperative not found")
-
-    recipients_count = (
-        db.query(CooperativeMembership)
-        .filter(
-            CooperativeMembership.cooperative_id == scoped_id,
-            CooperativeMembership.membership_status == MembershipStatus.active,
-        )
-        .count()
-    )
-
-    # Monthly quota on the effective plan; resets the window on month roll-over.
-    new_total = entitlements.assert_sms_quota(db, coop, recipients_count)
 
     service = CommunicationsService()
     result = await service.broadcast_to_cooperative(
@@ -85,13 +66,10 @@ async def broadcast_sms(
         sent_by=request.sent_by,
     )
     if not result["success"]:
-        db.rollback()
         raise HTTPException(
             status_code=502,
             detail=result.get("message") or "Moolre SMS send failed",
         )
-    coop.sms_sent_this_month = new_total
-    db.commit()
     return SMSResponse(
         status="success",
         recipients_count=result["recipients_count"],

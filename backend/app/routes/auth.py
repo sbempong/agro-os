@@ -38,6 +38,7 @@ from app.schemas.auth import (
 )
 from app.services import staff_email_service
 from app.services.providers.factory import get_email_provider
+from app.services.ussd_codes import assign_ussd_code
 from app.services.auth_service import (
     email_registered,
     find_user_by_email,
@@ -109,7 +110,7 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
         # Paid checkout: first billing period starts now.
         subscription_expires_at = datetime.utcnow() + timedelta(days=lifecycle.PERIOD_DAYS)
     else:
-        # Free signup: time-boxed Growth trial, then the free tier.
+        # Free signup: time-boxed trial (Growth or Solo), then the free tier.
         subscription_status = lifecycle.STATUS_TRIAL
         subscription_expires_at = datetime.utcnow() + timedelta(days=lifecycle.TRIAL_DAYS)
 
@@ -117,12 +118,6 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
     description = None
     if resolved_member_count:
         description = f"Approximate member count: {resolved_member_count}"
-
-    import random
-    while True:
-        code = f"{random.randint(1000, 9999)}"
-        if not db.query(Cooperative).filter(Cooperative.ussd_code == code).first():
-            break
 
     new_coop = Cooperative(
         name=resolved_name,
@@ -134,7 +129,6 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
         organization_type=resolved_org_type,
         subscription_status=subscription_status,
         subscription_expires_at=subscription_expires_at,
-        ussd_code=code,
     )
 
     from app.services.providers.factory import get_payment_provider
@@ -151,6 +145,7 @@ async def signup(data: SignupRequest, db: Session = Depends(get_db)):
 
     db.add(new_coop)
     db.flush()  # get the ID without committing yet
+    assign_ussd_code(db, new_coop)
 
     # 3. Create the admin user linked to that cooperative
     new_user = User(
