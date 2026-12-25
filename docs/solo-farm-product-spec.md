@@ -100,6 +100,27 @@ member/dues/loan/score mutations stay cooperative-only.
 Cooperatives **do** have meeting attendance (`/farmers/{id}/attendance`) as a
 Trust Score input. That is a different table and UI from worker shift logs.
 
+## How wages are calculated
+
+`wage_rate` is the price of one unit of the worker's `pay_type`. The payroll
+summary and approval share one calculation
+(`backend/app/services/payroll_calculation.py`).
+
+| Pay type | Pays |
+|---|---|
+| `hourly` | rate x hours logged. A shift with no hours pays nothing and is flagged in the summary. |
+| `daily` (default) | rate x distinct dates attended. Any shift makes it a full day; there are no half days. |
+| `shift` | rate x shifts logged. `full_day` is one shift; morning plus afternoon is two. Use this to pay half days. |
+| `monthly` | the monthly rate if the worker attended in the period. Part months are shared by calendar days, and periods that do not overlap never pay more than the rate per month. |
+
+Before migration `025_payroll_pay_rules` everyone was paid by the hour. The
+migration moved workers on the old `daily` default to `hourly` so their pay did
+not change; owners should set the right pay type and rate for each worker.
+
+A worker cannot be logged twice for the same time on one date, or for more than
+24 hours. Wrong entries can be removed until payroll covering them is approved.
+Wages already approved can still be disbursed after a plan lapses.
+
 ## Subscription Tiers
 
 | Tier | Price | Target | Member cap | Worker cap | Key features |

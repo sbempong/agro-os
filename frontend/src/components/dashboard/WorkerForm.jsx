@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { createWorker, updateWorker } from '../../api/workers'
+import { PAY_UNITS } from '../../utils/pay'
 import UpgradePrompt from './UpgradePrompt'
 
-const WAGE_SUFFIX = {
-  daily: 'GHS per day',
-  shift: 'GHS per shift',
-  monthly: 'GHS per month',
+const PAY_TYPE_HINT = {
+  hourly: 'Pays the hours logged in attendance.',
+  daily: 'Pays one full day for each date attended, whichever shift was worked.',
+  shift: 'Pays each shift logged. Morning and afternoon count as two.',
+  monthly: 'Pays the monthly rate. Part months are shared out by calendar days.',
 }
 
 export default function WorkerForm({ cooperativeId, worker, onSaved, onCancel }) {
@@ -65,13 +67,15 @@ export default function WorkerForm({ cooperativeId, worker, onSaved, onCancel })
           <label htmlFor="worker-pay-type">Pay type</label>
           <select id="worker-pay-type" className="form-input" value={form.pay_type}
             onChange={e => setForm({...form, pay_type: e.target.value})}>
+            <option value="hourly">Hourly</option>
             <option value="daily">Daily</option>
             <option value="shift">Shift</option>
             <option value="monthly">Monthly</option>
           </select>
+          <small>{PAY_TYPE_HINT[form.pay_type]}</small>
         </div>
         <div className="form-group">
-          <label htmlFor="worker-wage">Wage rate ({WAGE_SUFFIX[form.pay_type] || 'GHS'})</label>
+          <label htmlFor="worker-wage">Wage rate (GHS {PAY_UNITS[form.pay_type]})</label>
           <input id="worker-wage" className="form-input" type="number" step="0.01" min="0" value={form.wage_rate}
             onChange={e => setForm({...form, wage_rate: e.target.value})} />
         </div>
