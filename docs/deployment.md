@@ -55,6 +55,14 @@ Copy from `backend/.env.example` before running locally or deploying.
 | `RATE_LIMIT_WEBHOOK_PER_MINUTE` | Per-client Moolre/USSDK callbacks | `120` |
 | `RATE_LIMIT_SMS_PER_MINUTE` | Per-client SMS send requests | `5` |
 | `RATE_LIMIT_DUES_PER_MINUTE` | Per-client dues collection requests | `10` |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | Per-client limit for each of signup, password reset request/confirm, invite, accept-invite, change-password and pre-checkout | `10` |
+| `RATE_LIMIT_REFRESH_PER_MINUTE` | Per-client session refreshes | `60` |
+| `RATE_LIMIT_LOGIN_PER_ACCOUNT_IP` | Login attempts on one account from one address, per 15 minutes | `10` |
+| `RATE_LIMIT_LOGIN_PER_ACCOUNT` | Login attempts on one account from all addresses that have not recently signed in to it, per 15 minutes | `100` |
+| `TRUSTED_PROXY_HOPS` | Proxies in front of the app that append to `X-Forwarded-For` (see 2.3) | `0` |
+| `MAX_LOAN_AMOUNT` | Largest loan in GHS, for requests and approvals. `0` = no limit | `0` |
+| `REQUIRE_SEPARATE_LOAN_DISBURSER` | Stop the person who approved a loan from disbursing it | `false` |
+| `PLATFORM_FEE_PERCENT` | Percent of member payments moved from a cooperative's own wallet. `0` = off | `2` |
 
 > ⚠️ Never commit `.env` to the repository. It is in `.gitignore`.
 > Use Render's environment variable dashboard for production secrets.
@@ -81,6 +89,44 @@ VITE_COOPERATIVE_ID=1
 
 > `NEXT_PUBLIC_API_URL` is deprecated — do not use it. This is a Vite
 > frontend; only `VITE_` prefixed variables are exposed to the browser.
+
+### 2.3 Client addresses behind a proxy (`TRUSTED_PROXY_HOPS`)
+
+Rate limits are counted per client address. Behind a proxy such as Render the
+app only sees the proxy, so with the default of `0` every visitor shares one
+budget. The per-account login limits stay off on Render in that state,
+because otherwise anyone could lock anyone else out; the backend logs a warning
+at startup.
+
+`X-Forwarded-For` holds the real address, but callers can send that header
+themselves. Each proxy appends the address it saw, so the app counts
+`TRUSTED_PROXY_HOPS` entries from the right and ignores the rest. Too low and
+you limit a proxy; **too high and callers can forge their address**.
+
+To find the value on Render, start with `TRUSTED_PROXY_HOPS=1`, deploy, and:
+
+1. Look up your public IPv4 address, e.g. `curl -4 https://ifconfig.me`.
+2. Trigger the limit with a forged header (needs no account; use a made-up email):
+   ```bash
+   for i in $(seq 1 40); do
+     curl -4 -s -o /dev/null -w "%{http_code}\n" -X POST \
+       https://agro-os-api.onrender.com/auth/login \
+       -H "Content-Type: application/json" \
+       -H "X-Forwarded-For: 192.0.2.$i" \
+       -d '{"email":"nobody@example.com","password":"wrong-password"}'
+   done
+   ```
+3. Find `Rate limit reached rule=login client=...` (or `Login limit reached`)
+   in the Render logs:
+   - your own address: the value is right;
+   - some other address: a proxy, so raise the value by one and repeat;
+   - a `192.0.2.x` address, or no `429` at all: the value is too high, lower it.
+
+Repeat the check if you put another proxy or CDN in front of the API.
+
+Counters are held in memory by each process. They reset on restart, and running
+several workers or instances multiplies every limit accordingly; use a shared
+store before scaling out.
 
 ---
 

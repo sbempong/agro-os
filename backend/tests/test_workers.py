@@ -216,3 +216,15 @@ def test_worker_cross_coop_not_found(auth_client, test_cooperative, another_coop
     ).json()
     res = auth_client.get(f"/workers/{created['id']}?cooperative_id={another_cooperative.id}")
     assert res.status_code == 404
+
+
+def test_negative_wage_rate_is_rejected(auth_client, test_cooperative):
+    url = f"/workers/?cooperative_id={test_cooperative.id}"
+    worker = {"name": "Negative", "phone": "0241112407"}
+    assert auth_client.post(url, json={**worker, "wage_rate": -1}).status_code == 422
+    created = auth_client.post(url, json={**worker, "pay_type": "hourly"}).json()
+    response = auth_client.patch(
+        f"/workers/{created['id']}?cooperative_id={test_cooperative.id}",
+        json={"wage_rate": -5},
+    )
+    assert response.status_code == 422

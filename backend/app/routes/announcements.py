@@ -11,6 +11,7 @@ from app.services.auth_service import (
     get_current_user,
     require_roles,
 )
+from app.services.communications_service import CommunicationsService
 
 router = APIRouter(prefix="/announcements", tags=["announcements"])
 
@@ -29,7 +30,7 @@ def list_announcements(
             Announcement.cooperative_id == cooperative_id,
             Announcement.deleted_at.is_(None),
         )
-        .order_by(Announcement.created_at.desc())
+        .order_by(Announcement.created_at.desc(), Announcement.id.desc())
         .offset(skip)
         .limit(limit)
         .all()
@@ -54,28 +55,34 @@ async def create_announcement(
     db.commit()
     db.refresh(announcement)
 
-    if data.send_sms:
-        from app.services.communications_service import CommunicationsService
-        comm = CommunicationsService()
-        memberships = (
-            db.query(CooperativeMembership)
-            .filter(
-                CooperativeMembership.cooperative_id == cooperative_id,
-                CooperativeMembership.membership_status == "active",
-                CooperativeMembership.sms_consent.is_(True),
-            )
-            .all()
-        )
-        for m in memberships:
-            if m.phone:
-                await comm.send_single_sms(
-                    recipient=m.phone,
-                    message=f"[{announcement.title}] {announcement.body}",
-                    db=db,
-                    cooperative_id=cooperative_id,
-                )
+    if not data.send_sms:
+        return announcement
 
-    return announcement
+    # The announcement stands even when it cannot be texted (USSD and the
+    # dashboard still show it), so the caller is told rather than refused.
+    memberships = (
+        db.query(CooperativeMembership)
+        .filter(
+            CooperativeMembership.cooperative_id == cooperative_id,
+            CooperativeMembership.membership_status == "active",
+            CooperativeMembership.sms_consent.is_(True),
+        )
+        .all()
+    )
+    result = await CommunicationsService().send_notices(
+        recipients=[m.phone for m in memberships if m.phone],
+        message=f"[{announcement.title}] {announcement.body}",
+        db=db,
+        cooperative_id=cooperative_id,
+    )
+    if not result["sent"]:
+        # The list shows this flag as "SMS broadcast sent".
+        announcement.send_sms = False
+        db.commit()
+    response = AnnouncementResponse.model_validate(announcement)
+    response.sms_sent = result["sent"]
+    response.sms_message = result["message"]
+    return response
 
 @router.delete("/{announcement_id}", status_code=204)
 def delete_announcement(

@@ -7,10 +7,11 @@ from pathlib import Path
 
 import sentry_sdk
 from alembic.config import Config
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from alembic import command
 from app.agro_ai.runtime import agro_ai as agro_ai_runtime
@@ -28,11 +29,13 @@ from app.routes import (
     buyers,
     communications,
     cooperatives,
+    dashboard,
     farmers,
     farm_production,
     intake,
     loans,
     marketing,
+    meetings,
     organizations,
     payroll,
     plans,
@@ -53,6 +56,7 @@ from app.models import worker  # noqa: F401
 from app.models import farm_production as farm_production_model  # noqa: F401
 from app.models import wage_payout  # noqa: F401
 from app.services.auth_service import decode_access_token
+from app.services.entitlements import require_feature_to_write
 
 logging.basicConfig(level=logging.INFO)
 
@@ -117,6 +121,12 @@ async def lifespan(app: FastAPI):
     runtime_settings = get_settings()
     app_env = runtime_settings.app_env.lower()
     on_render = os.getenv("RENDER", "").lower() in {"true", "1", "yes"}
+
+    if not runtime_settings.client_address_is_reliable:
+        logger.warning(
+            "TRUSTED_PROXY_HOPS is not set: rate limits treat all visitors as one client "
+            "and per-account login limits are off (see docs/deployment.md)"
+        )
 
     if runtime_settings.auto_migrate_on_startup and not on_render:
         # create_all is local/dev convenience only — it contends on enum/table
@@ -183,14 +193,6 @@ else:
         _origins.extend([o.strip() for o in settings.cors_origins.split(",") if o.strip()])
     _allow_credentials = True
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_origins,
-    allow_origin_regex=_vercel_preview_origin_regex,
-    allow_credentials=_allow_credentials,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.add_middleware(RouteRateLimitMiddleware)
 
 
@@ -216,6 +218,40 @@ async def optional_admin_auth(request: Request, call_next):
 
     return await call_next(request)
 
+
+# Added last so it wraps everything above: without CORS headers a browser hides
+# the 401s and 429s those layers return and reports a network error instead.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins,
+    allow_origin_regex=_vercel_preview_origin_regex,
+    allow_credentials=_allow_credentials,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(request: Request, exc: IntegrityError):
+    """Answer a conflict without leaking SQL. Routes give clearer messages."""
+    logging.getLogger("agroos.api").error(
+        "Unhandled integrity error on %s %s",
+        request.method,
+        request.url.path,
+        exc_info=exc,
+    )
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "This conflicts with a record that already exists. "
+            "Check the details and try again."
+        },
+    )
+
+
+# Plan gates: reads stay open so a lapsed customer keeps access to their records.
+_commerce = [Depends(require_feature_to_write("commerce"))]
+
 # Register all routers
 app.include_router(auth.router)
 app.include_router(admin.router)
@@ -223,14 +259,36 @@ app.include_router(cooperatives.router)
 app.include_router(subscriptions.router)
 app.include_router(organizations.router)
 app.include_router(farmers.router)
-app.include_router(intake.router)
-app.include_router(aggregation.router)
-app.include_router(buyers.router)
+app.include_router(dashboard.router)
+# Meetings record members' attendance. The "attendance" feature is for worker shifts.
+app.include_router(
+    meetings.router, dependencies=[Depends(require_feature_to_write("members"))]
+)
+app.include_router(intake.router, dependencies=_commerce)
+app.include_router(aggregation.router, dependencies=_commerce)
+app.include_router(buyers.router, dependencies=_commerce)
 app.include_router(production.router)
 app.include_router(reports.router)
 app.include_router(communications.router)
-app.include_router(sales.router)
-app.include_router(settlements.router)
+app.include_router(sales.router, dependencies=_commerce)
+app.include_router(
+    settlements.router,
+    dependencies=[
+        Depends(
+            require_feature_to_write(
+                "commerce",
+                # Farmers are owed calculated settlements even if the plan lapses.
+                always_allowed=(
+                    settlements.submit_settlement,
+                    settlements.approve_settlement,
+                    settlements.disburse_settlement,
+                    settlements.retry_failed_settlement_lines,
+                    settlements.reconcile_settlement,
+                ),
+            )
+        )
+    ],
+)
 app.include_router(transactions.router)
 app.include_router(loans.router)
 app.include_router(marketing.router)
@@ -238,12 +296,25 @@ app.include_router(plans.router)
 app.include_router(webhooks.router)
 app.include_router(ussd.router)
 app.include_router(ussdk_hooks.router)
-app.include_router(workers.router)
+app.include_router(
+    workers.router,
+    dependencies=[
+        Depends(
+            require_feature_to_write("workers", always_allowed=(workers.delete_worker,))
+        )
+    ],
+)
 app.include_router(worker_ussd.router)
-app.include_router(tasks.router)
-app.include_router(attendance.router)
-app.include_router(farm_production.router)
-app.include_router(payroll.router)
+app.include_router(
+    tasks.router, dependencies=[Depends(require_feature_to_write("tasks"))]
+)
+app.include_router(
+    attendance.router, dependencies=[Depends(require_feature_to_write("attendance"))]
+)
+app.include_router(
+    farm_production.router, dependencies=[Depends(require_feature_to_write("farm_production"))]
+)
+app.include_router(payroll.router)  # checks its plan feature itself
 app.include_router(announcements.router)
 app.include_router(agro_ai.router)
 

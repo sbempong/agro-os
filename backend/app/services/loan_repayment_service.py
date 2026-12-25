@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 
 from fastapi import HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.models.models import (
@@ -24,77 +25,97 @@ from app.services.customer_action_service import (
     INITIATING_ACTION_TTL,
     PROCESSING_ACTION_TTL,
     expire_customer_actions,
+    extend_stale_action,
 )
 from app.services.loan_ledger import (
     cooperative_account,
     latest_loan_transaction,
     loan_transaction_description,
-    provider_amount_matches,
     repay_external_ref,
 )
 from app.services.providers.factory import get_payment_provider
-from app.services.trust_score_service import TrustScoreService
+from app.services.settlement_ledger import loan_payout_in_flight
+from app.services.transaction_finalizer import check_transaction
 
 logger = logging.getLogger(__name__)
 
+EARLIER_ATTEMPTS_CHECKED = 3
+
 __all__ = [
-    "finalize_repayment",
     "resume_loan_repayment_customer_action",
     "start_farmer_loan_repayment",
 ]
 
 
-async def finalize_repayment(
-    *,
-    loan: Loan,
-    tx: Transaction,
-    status_result: dict,
-    db: Session,
-) -> Loan:
-    db.expire_all()
-    tx = (
-        db.query(Transaction)
-        .filter(Transaction.id == tx.id)
-        .with_for_update()
-        .one()
-    )
-    loan = (
-        db.query(Loan).filter(Loan.id == loan.id).with_for_update().one()
-    )
-    if tx.status == TransactionStatus.completed or loan.status == LoanStatus.repaid:
+async def _check_repayment(db: Session, *, loan_id: int, transaction_id: int) -> Loan:
+    """Ask the provider about a repayment, record the answer, return the loan."""
+    result = await check_transaction(db, transaction_id)
+    loan = db.query(Loan).filter(Loan.id == loan_id).one()
+    if loan.status == LoanStatus.repaid:
         return loan
-    if status_result["status"] == "failed":
-        tx.status = TransactionStatus.failed
-        tx.customer_action = "none"
-        tx.action_expires_at = None
-        db.commit()
+    if result.transaction.status == TransactionStatus.failed:
         raise HTTPException(status_code=502, detail="Repayment collection failed reconciliation")
-
-    if status_result["status"] == "pending":
-        if tx.customer_action in ("initiating", "processing_otp"):
-            tx.action_expires_at = datetime.utcnow() + INITIATING_ACTION_TTL
-            db.commit()
-        db.refresh(loan)
-        return loan
-
-    if not provider_amount_matches(loan.amount, status_result.get("amount")):
-        db.refresh(loan)
+    if result.outcome == "amount_mismatch":
         raise HTTPException(
             status_code=502,
             detail="Repayment amount mismatch — loan remains disbursed",
         )
-
-    tx.status = TransactionStatus.completed
-    tx.customer_action = "none"
-    tx.action_expires_at = None
-    loan.status = LoanStatus.repaid
-    loan.repaid_at = datetime.utcnow()
-    db.commit()
-
-    TrustScoreService.calculate_trust_score(loan.farmer_id, db)
-
-    db.refresh(loan)
+    if result.outcome == "pending":
+        extend_stale_action(db, transaction_id)
+        db.refresh(loan)
     return loan
+
+
+async def _settle_earlier_attempts(db: Session, *, loan_id: int) -> None:
+    """Find out whether an attempt we gave up on was paid after all.
+
+    Covers prompts that expired here, and attempts left pending by versions
+    that did not record what the payer had to do next.
+    """
+    abandoned = or_(
+        and_(
+            Transaction.status == TransactionStatus.failed,
+            Transaction.customer_action == "expired",
+        ),
+        and_(
+            Transaction.status == TransactionStatus.pending,
+            Transaction.customer_action == "none",
+        ),
+    )
+    earlier = [
+        transaction_id
+        for (transaction_id,) in db.query(Transaction.id)
+        .filter(
+            Transaction.loan_id == loan_id,
+            Transaction.transaction_type == TransactionType.repayment,
+            Transaction.provider_payment_ref.is_not(None),
+            abandoned,
+        )
+        .order_by(Transaction.id.desc())
+        .limit(EARLIER_ATTEMPTS_CHECKED)
+        .all()
+    ]
+    for transaction_id in earlier:
+        result = await check_transaction(db, transaction_id)
+        if result.provider_status == "unavailable":
+            raise HTTPException(
+                status_code=503,
+                detail="Your earlier payment could not be checked. Try again shortly.",
+            )
+        if result.transaction.status == TransactionStatus.completed:
+            return
+        db.query(Transaction).filter(
+            Transaction.id == transaction_id,
+            Transaction.status == TransactionStatus.pending,
+            Transaction.customer_action == "none",
+        ).update(
+            {
+                Transaction.status: TransactionStatus.failed,
+                Transaction.customer_action: "expired",
+            },
+            synchronize_session=False,
+        )
+        db.commit()
 
 
 async def start_farmer_loan_repayment(
@@ -123,38 +144,34 @@ async def start_farmer_loan_repayment(
     account_number = cooperative_account(farmer, db)
 
     expire_customer_actions(db, loan_id=loan.id)
+    await _settle_earlier_attempts(db, loan_id=loan_id)
     loan = (
         db.query(Loan)
         .filter(Loan.id == loan_id)
+        .populate_existing()
         .with_for_update()
         .one()
     )
+    if loan.status == LoanStatus.repaid:
+        return loan
+    if loan_payout_in_flight(db, loan_id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This loan is already being repaid from your produce sale.",
+        )
     existing_tx = latest_loan_transaction(db, loan=loan, transaction_type=TransactionType.repayment)
     if existing_tx and existing_tx.status == TransactionStatus.pending:
-        if existing_tx.customer_action == "none":
-            # Retire attempts created before explicit initiation states existed.
-            existing_tx.status = TransactionStatus.failed
-            db.commit()
-            existing_tx = None
-        elif existing_tx.customer_action == "otp":
+        if existing_tx.customer_action == "otp":
             return loan
-        elif existing_tx.customer_action in ("initiating", "processing_otp"):
-            if (
-                existing_tx.action_expires_at
-                and existing_tx.action_expires_at > datetime.utcnow()
-            ):
-                return loan
-        if existing_tx is not None:
-            status_result = await provider.payment_status(
-                external_ref=existing_tx.provider_payment_ref,
-                account_number=account_number,
-            )
-            return await finalize_repayment(
-                loan=loan,
-                tx=existing_tx,
-                status_result=status_result,
-                db=db,
-            )
+        if (
+            existing_tx.customer_action in ("initiating", "processing_otp")
+            and existing_tx.action_expires_at
+            and existing_tx.action_expires_at > datetime.utcnow()
+        ):
+            return loan
+        return await _check_repayment(
+            db, loan_id=loan_id, transaction_id=existing_tx.id
+        )
 
     ext_ref = repay_external_ref(loan.id)
     tx = Transaction(
@@ -187,14 +204,21 @@ async def start_farmer_loan_repayment(
     )
 
     db.expire_all()
+    # Loan before transaction, in the order finalize_transaction locks them.
+    loan = db.query(Loan).filter(Loan.id == loan_id).with_for_update().one()
     tx = (
         db.query(Transaction)
         .filter(Transaction.id == tx.id)
         .with_for_update()
         .one()
     )
-    loan = db.query(Loan).filter(Loan.id == loan_id).with_for_update().one()
     if tx.status == TransactionStatus.completed or loan.status == LoanStatus.repaid:
+        return loan
+
+    if payment_result.get("outcome_unknown"):
+        # The prompt may have reached the payer. Keep the attempt so its status
+        # is checked before anything else is charged.
+        db.commit()
         return loan
 
     if not payment_result["success"] and not payment_result.get("verification_required"):
@@ -230,11 +254,7 @@ async def start_farmer_loan_repayment(
             )
         return loan
 
-    status_result = await provider.payment_status(
-        external_ref=payment_result.get("external_ref") or ext_ref,
-        account_number=account_number,
-    )
-    return await finalize_repayment(loan=loan, tx=tx, status_result=status_result, db=db)
+    return await _check_repayment(db, loan_id=loan_id, transaction_id=tx.id)
 
 
 async def resume_loan_repayment_customer_action(
@@ -310,6 +330,10 @@ async def resume_loan_repayment_customer_action(
     if transaction.status == TransactionStatus.completed:
         return loan
 
+    if payment_result.get("outcome_unknown"):
+        db.commit()
+        return loan
+
     if not payment_result["success"] and not payment_result.get("verification_required"):
         transaction.status = TransactionStatus.failed
         transaction.customer_action = "none"
@@ -330,13 +354,6 @@ async def resume_loan_repayment_customer_action(
     transaction.action_expires_at = datetime.utcnow() + CUSTOMER_ACTION_TTL
     db.commit()
 
-    status_result = await provider.payment_status(
-        external_ref=payment_result.get("external_ref") or ext_ref,
-        account_number=account_number,
-    )
-    return await finalize_repayment(
-        loan=loan,
-        tx=transaction,
-        status_result=status_result,
-        db=db,
+    return await _check_repayment(
+        db, loan_id=loan.id, transaction_id=transaction_id
     )

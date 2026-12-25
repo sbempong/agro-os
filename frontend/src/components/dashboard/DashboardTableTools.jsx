@@ -35,6 +35,10 @@ export function useDashboardTable({
     })
   }, [dateValue, endDate, rows, search, searchableText, startDate, status, statusValue])
 
+  const pageRows = useMemo(
+    () => filteredRows.slice((page - 1) * pageSize, page * pageSize),
+    [filteredRows, page, pageSize],
+  )
   const pageCount = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   useEffect(() => setPage(1), [search, status, startDate, endDate])
   useEffect(() => setPage(current => Math.min(current, pageCount)), [pageCount])
@@ -65,7 +69,7 @@ export function useDashboardTable({
     pageSize,
     pageCount,
     filteredRows,
-    pageRows: filteredRows.slice((page - 1) * pageSize, page * pageSize),
+    pageRows,
     exportFilters: {
       q: search.trim() || undefined,
       status: status === 'all' ? undefined : status,

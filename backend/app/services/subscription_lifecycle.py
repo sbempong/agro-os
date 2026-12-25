@@ -15,7 +15,7 @@ Two plan notions matter:
 * ``subscription_plan`` is what the customer *bought*. It is never changed by
   the passage of time except when a trial lapses or a cancellation completes.
 * :func:`effective_plan_key` is what entitlements must use. It returns the
-  Growth plan during a live trial, the paid plan while the period (plus grace)
+  track's trial plan during a live trial, the paid plan while the period (plus grace)
   is running, and ``starter`` once access has lapsed.
 
 Callers that gate anything on a plan must call :func:`reconcile` first (or use
@@ -36,7 +36,9 @@ from app.services.auth_service import get_current_user
 from app.services.plans import get_plan, has_feature
 
 FREE_PLAN = "starter"
+# What a trial unlocks: the paid plan of the organisation's own track.
 TRIAL_PLAN = "growth"
+SOLO_TRIAL_PLAN = "solo"
 
 TRIAL_DAYS = 14
 PERIOD_DAYS = 30
@@ -142,6 +144,13 @@ def organization_plan_key(cooperative: Cooperative, now: datetime | None = None)
     return organization.subscription_plan or None
 
 
+def trial_plan_key(cooperative: Cooperative) -> str:
+    """Plan a trial gives access to. Growth has no workers, so it is no use to a farm."""
+    if cooperative.organization_type == "solo_farm":
+        return SOLO_TRIAL_PLAN
+    return TRIAL_PLAN
+
+
 def effective_plan_key(cooperative: Cooperative, now: datetime | None = None) -> str:
     """Plan whose limits and features apply right now (call :func:`reconcile` first)."""
     now = now or _now()
@@ -153,7 +162,7 @@ def effective_plan_key(cooperative: Cooperative, now: datetime | None = None) ->
     expires = cooperative.subscription_expires_at
 
     if status == STATUS_TRIAL:
-        return TRIAL_PLAN if expires and now < expires else FREE_PLAN
+        return trial_plan_key(cooperative) if expires and now < expires else FREE_PLAN
 
     if is_free_plan(plan):
         return FREE_PLAN
@@ -190,7 +199,7 @@ def days_remaining(cooperative: Cooperative, now: datetime | None = None) -> int
 
 
 def start_trial(cooperative: Cooperative, days: int = TRIAL_DAYS, now: datetime | None = None) -> None:
-    """Put a new free-tier cooperative on a time-boxed Growth trial."""
+    """Put a new free-tier cooperative on a time-boxed trial."""
     now = now or _now()
     cooperative.subscription_plan = FREE_PLAN
     cooperative.subscription_band = None

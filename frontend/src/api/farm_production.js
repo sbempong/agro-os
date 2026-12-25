@@ -1,25 +1,19 @@
-import { API_URL, apiFetch, authHeaders } from './config'
+import { API_URL, authHeaders, fetchJson } from './config'
+import { fetchEveryRow } from './pages'
 
 export async function fetchFarmProductions(cooperativeId) {
   if (!cooperativeId) return []
-  const url = `${API_URL}/production/farm/?cooperative_id=${cooperativeId}`
-  const res = await apiFetch(url, { headers: authHeaders() })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to load farm productions') }
-  return res.json()
+  return fetchEveryRow('/production/farm/', { cooperative_id: cooperativeId }, { fallback: 'Failed to load farm productions' })
 }
 
 export async function createFarmProduction(cooperativeId, data) {
-  const res = await apiFetch(`${API_URL}/production/farm/?cooperative_id=${cooperativeId}`, {
+  return fetchJson(`${API_URL}/production/farm/?cooperative_id=${cooperativeId}`, {
     method: 'POST', headers: authHeaders(true), body: JSON.stringify(data),
-  })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to create farm production') }
-  return res.json()
+  }, 'Failed to create farm production')
 }
 
 export async function updateFarmProduction(cooperativeId, id, data) {
-  const res = await apiFetch(`${API_URL}/production/farm/${id}?cooperative_id=${cooperativeId}`, {
+  return fetchJson(`${API_URL}/production/farm/${id}?cooperative_id=${cooperativeId}`, {
     method: 'PATCH', headers: authHeaders(true), body: JSON.stringify(data),
-  })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to update farm production') }
-  return res.json()
+  }, 'Failed to update farm production')
 }

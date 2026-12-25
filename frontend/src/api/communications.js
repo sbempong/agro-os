@@ -1,20 +1,13 @@
-import { API_URL, apiErrorFromBody, apiFetch, authHeaders } from './config'
+import { API_URL, authHeaders, fetchJson } from './config'
 
 /**
  * Fetch sent SMS logs, optionally scoped to a cooperative.
  */
 export async function fetchSMSLogs(cooperativeId = null) {
   const qs = cooperativeId ? `?cooperative_id=${cooperativeId}&limit=50` : '?limit=50'
-  try {
-    const res = await apiFetch(`${API_URL}/communications/logs${qs}`, {
-      headers: authHeaders(),
-    })
-    if (!res.ok) throw new Error('Communications API unavailable')
-    return await res.json()
-  } catch (error) {
-    console.error('Failed to fetch SMS logs:', error)
-    return []
-  }
+  return fetchJson(`${API_URL}/communications/logs${qs}`, {
+    headers: authHeaders(),
+  }, 'Failed to load broadcast history')
 }
 
 /**
@@ -23,16 +16,11 @@ export async function fetchSMSLogs(cooperativeId = null) {
  * @param {string} message  - max 160 chars
  */
 export async function sendBroadcast(cooperativeId, message) {
-  const res = await apiFetch(`${API_URL}/communications/sms/broadcast`, {
+  const data = await fetchJson(`${API_URL}/communications/sms/broadcast`, {
     method: 'POST',
     headers: authHeaders(true),
     body: JSON.stringify({ cooperative_id: cooperativeId, message }),
-  })
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw apiErrorFromBody(err, res.status, 'Failed to send broadcast')
-  }
-  const data = await res.json()
+  }, 'Failed to send broadcast')
   if (data.status !== 'success') {
     throw new Error(data.message || 'Failed to send broadcast')
   }
@@ -40,7 +28,7 @@ export async function sendBroadcast(cooperativeId, message) {
 }
 
 export async function sendDuesReminder(cooperativeId, amount, dueDate) {
-  const res = await apiFetch(`${API_URL}/communications/sms/dues-reminder`, {
+  const data = await fetchJson(`${API_URL}/communications/sms/dues-reminder`, {
     method: 'POST',
     headers: authHeaders(true),
     body: JSON.stringify({
@@ -48,10 +36,9 @@ export async function sendDuesReminder(cooperativeId, amount, dueDate) {
       amount: Number(amount),
       due_date: dueDate,
     }),
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok || data.status !== 'success') {
-    throw new Error(data.detail || data.message || 'Failed to send dues reminder')
+  }, 'Failed to send dues reminder')
+  if (data.status !== 'success') {
+    throw new Error(data.message || 'Failed to send dues reminder')
   }
   return data
 }

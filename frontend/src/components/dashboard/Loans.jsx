@@ -146,8 +146,12 @@ function ConfirmationModal({ action, processing, error, onClose, onConfirm }) {
   )
 }
 
+function farmerName(loan) {
+  return loan.member_name || `Farmer #${loan.farmer_id}`
+}
+
 // ── Main Component ────────────────────────────────────────────────────────
-export default function Loans({ farmers = [], loans = [], cooperativeId, loading, onRefresh, dataStale = false }) {
+export default function Loans({ loans = [], total = loans.length, stats = null, cooperativeId, loading, onRefresh, dataStale = false }) {
   const [activeAction, setActiveAction] = useState(null)
   const [processing, setProcessing] = useState(null)
   const [actionError, setActionError] = useState(null)
@@ -176,41 +180,13 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
     }
   }, [])
 
-  useEffect(() => {
-    let active = true
-    const unknownEligible = loans.filter(loan => (
-      !['rejected', 'cancelled', 'repaid'].includes(loan.status)
-      && !requestedPayoutIds.current.has(loan.id)
-    ))
-    unknownEligible.forEach(loan => requestedPayoutIds.current.add(loan.id))
-    Promise.all(unknownEligible.map(async loan => {
-      try {
-        const status = await fetchDisbursementStatus(loan.id)
-        return [loan.id, status]
-      } catch {
-        return null
-      }
-    })).then(results => {
-      if (!active) return
-      setPayoutStatuses(current => ({
-        ...current,
-        ...Object.fromEntries(results.filter(Boolean)),
-      }))
-    })
-    return () => { active = false }
-  }, [loans])
-
   const sorted = useMemo(
     () => [...loans].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)),
     [loans],
   )
-  const farmerName = useCallback(
-    loan => farmers.find(farmer => farmer.id === loan.farmer_id)?.name || `Farmer #${loan.farmer_id}`,
-    [farmers],
-  )
   const searchableText = useCallback(
     loan => `${farmerName(loan)} ${loan.id} ${loan.purpose || ''} ${loan.provider_transfer_ref || ''}`,
-    [farmerName],
+    [],
   )
   const statusValue = useCallback(loan => loan.status, [])
   const dateValue = useCallback(loan => loan.created_at, [])
@@ -220,6 +196,28 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
     statusValue,
     dateValue,
   })
+
+  // Each status is a separate request that may reach the payment provider, so
+  // ask only for the loans on screen.
+  const { pageRows } = table
+  useEffect(() => {
+    pageRows
+      .filter(loan => (
+        !['rejected', 'cancelled', 'repaid'].includes(loan.status)
+        && !requestedPayoutIds.current.has(loan.id)
+      ))
+      .forEach(async loan => {
+        requestedPayoutIds.current.add(loan.id)
+        let status
+        try {
+          status = await fetchDisbursementStatus(loan.id)
+        } catch {
+          // Say it is unknown rather than "not started"; "Reconcile payout" retries.
+          status = { payout_status: 'unknown' }
+        }
+        setPayoutStatuses(current => ({ ...current, [loan.id]: status }))
+      })
+  }, [pageRows])
 
   if (loading) {
     return (
@@ -232,10 +230,11 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
     )
   }
 
-  const disbursed = loans.filter(l => l.status === 'disbursed')
-  const requested = loans.filter(l => l.status === 'requested')
-  const totalDisbursedAmount = disbursed.reduce((s, l) => s + l.amount, 0)
-  const totalRequestedAmount = requested.reduce((s, l) => s + l.amount, 0)
+  // Counted by the server over every loan, not over the loaded rows.
+  const disbursedCount = stats?.disbursed_count ?? 0
+  const requestedCount = stats?.requested_count ?? 0
+  const totalDisbursedAmount = stats?.disbursed_amount ?? 0
+  const totalRequestedAmount = stats?.requested_amount ?? 0
 
   const openAction = (loan, type) => {
     setActionError(null)
@@ -310,7 +309,7 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
       {/* ── Toolbar ── */}
       {dataStale && (
         <div className="info-banner" role="status" style={{ marginBottom: 16 }}>
-          Financial actions are paused until members and loans refresh successfully.
+          Financial actions are paused until loans refresh successfully.
         </div>
       )}
       <DashboardTableToolbar
@@ -342,9 +341,9 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
 
       <div className="pay-stats">
         {[
-          ['Total Disbursed', totalDisbursedAmount > 0 ? fmtGHS(totalDisbursedAmount) : '—', `${disbursed.length} active loan${disbursed.length !== 1 ? 's' : ''}`],
-          ['Pending Requests', totalRequestedAmount > 0 ? fmtGHS(totalRequestedAmount) : '—', `${requested.length} awaiting approval`],
-          ['Avg. Loan Size', disbursed.length > 0 ? fmtGHS(totalDisbursedAmount / disbursed.length) : '—', 'Based on active loans'],
+          ['Total Disbursed', totalDisbursedAmount > 0 ? fmtGHS(totalDisbursedAmount) : '—', `${disbursedCount} active loan${disbursedCount !== 1 ? 's' : ''}`],
+          ['Pending Requests', totalRequestedAmount > 0 ? fmtGHS(totalRequestedAmount) : '—', `${requestedCount} awaiting approval`],
+          ['Avg. Loan Size', disbursedCount > 0 ? fmtGHS(totalDisbursedAmount / disbursedCount) : '—', 'Based on active loans'],
         ].map(([lbl, val, sub]) => (
           <div key={lbl} className="stat-card">
             <div className="stat-lbl">{lbl}</div>
@@ -357,7 +356,7 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
       <div className="admin-card">
         <div className="admin-card-head">
           <span className="admin-card-title serif">Loan History</span>
-          <span className="admin-card-action">{loans.length} record{loans.length !== 1 ? 's' : ''}</span>
+          <span className="admin-card-action">{total.toLocaleString()} record{total !== 1 ? 's' : ''}</span>
         </div>
 
         {table.filteredRows.length === 0 ? (
@@ -377,8 +376,7 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
               <span className="pt-lbl" style={{ textAlign: 'right' }}>Action</span>
             </div>
             {table.pageRows.map(loan => {
-              const farmer = farmers.find(f => f.id === loan.farmer_id)
-              const name = farmer ? farmer.name : `Farmer #${loan.farmer_id}`
+              const name = farmerName(loan)
               const repayDate = fmtRepaymentDate(loan.expected_repayment_date || loan.repayment_date)
               const dueLabels = {
                 not_due: 'Not due',
@@ -395,6 +393,7 @@ export default function Loans({ farmers = [], loans = [], cooperativeId, loading
                 pending: 'Payout: pending',
                 failed: 'Payout: failed',
                 completed: 'Payout: completed',
+                unknown: 'Payout: status unavailable',
               }
 
               let cls = 'bdg-amber', label = loan.status

@@ -1,24 +1,24 @@
 """Customer action domain service — extracted from routes/transactions.py."""
+import asyncio
 import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
 from app.models.models import (
-    Cooperative,
     CooperativeMembership as Farmer,
-    Loan,
-    LoanStatus,
     Transaction,
     TransactionStatus,
     TransactionType,
 )
 from app.schemas.schemas import DuesCollectResponse
-from app.services.providers.factory import get_payment_provider
+from app.services.transaction_finalizer import finalize_transaction, status_lookup
 
 CUSTOMER_ACTION_TTL = timedelta(minutes=15)
 INITIATING_ACTION_TTL = timedelta(minutes=2)
 PROCESSING_ACTION_TTL = timedelta(minutes=2)
+STALE_CHECK_LIMIT = 10
+STALE_CHECK_TIMEOUT_SECONDS = 5
 logger = logging.getLogger(__name__)
 
 
@@ -27,6 +27,7 @@ async def reconcile_stale_customer_actions(
     *,
     farmer_id: int | None = None,
     cooperative_id: int | None = None,
+    limit: int = STALE_CHECK_LIMIT,
 ) -> dict[int, str]:
     """Reconcile expired ambiguous payment actions with the provider.
 
@@ -34,125 +35,77 @@ async def reconcile_stale_customer_actions(
     transitions a payment from provider-confirmed terminal status. Pending
     provider results retain the action and extend its short retry window;
     provider failures leave local state unchanged.
+
+    Callers are waiting on this, so each call checks at most ``limit``
+    payments, the longest overdue first; the next call takes the rest. The
+    provider is asked about all of them at once, while the session, which must
+    not be shared between tasks, is only used before and after.
     """
-    now = datetime.utcnow()
-    query = (
-        db.query(
-            Transaction.id,
-            Transaction.provider_payment_ref,
-            Transaction.customer_action,
-            Transaction.amount,
-            Farmer.cooperative_id,
-            Cooperative.wallet_account_id,
-        )
-        .join(Farmer, Transaction.farmer_id == Farmer.id)
-        .join(Cooperative, Farmer.cooperative_id == Cooperative.id)
-        .filter(
-            Transaction.status == TransactionStatus.pending,
-            Transaction.customer_action.in_(("initiating", "processing_otp")),
-            Transaction.action_expires_at.is_not(None),
-            Transaction.action_expires_at <= now,
-        )
+    query = db.query(Transaction).filter(
+        Transaction.status == TransactionStatus.pending,
+        Transaction.customer_action.in_(("initiating", "processing_otp")),
+        Transaction.provider_payment_ref.is_not(None),
+        Transaction.action_expires_at.is_not(None),
+        Transaction.action_expires_at <= datetime.utcnow(),
     )
     if farmer_id is not None:
         query = query.filter(Transaction.farmer_id == farmer_id)
     if cooperative_id is not None:
-        query = query.filter(Farmer.cooperative_id == cooperative_id)
-
-    stale_actions = query.order_by(Transaction.id).all()
-    if not stale_actions:
+        query = query.join(Farmer, Transaction.farmer_id == Farmer.id).filter(
+            Farmer.cooperative_id == cooperative_id
+        )
+    stale = query.order_by(Transaction.action_expires_at, Transaction.id).limit(limit).all()
+    if not stale:
         return {}
 
-    provider = get_payment_provider()
+    transaction_ids = [tx.id for tx in stale]
+    lookups = [status_lookup(db, tx) for tx in stale]
+    db.commit()  # Do not hold a transaction open during the provider calls.
+    answers = await asyncio.gather(
+        *(asyncio.wait_for(lookup(), STALE_CHECK_TIMEOUT_SECONDS) for lookup in lookups),
+        return_exceptions=True,
+    )
+
     outcomes: dict[int, str] = {}
-    for action in stale_actions:
-        if not action.provider_payment_ref:
-            logger.warning(
-                "Cannot reconcile stale transaction %s without a provider reference",
-                action.id,
-            )
-            outcomes[action.id] = "error"
-            continue
-        try:
-            result = await provider.payment_status(
-                external_ref=action.provider_payment_ref,
-                account_number=provider.resolve_account_number(
-                    action.wallet_account_id
-                ),
-            )
-        except Exception:
-            logger.exception(
-                "Provider status lookup failed for stale transaction %s",
-                action.id,
-            )
-            outcomes[action.id] = "error"
-            continue
-
-        provider_status = result.get("status", "pending")
-        provider_amount = result.get("amount")
-        if (
-            provider_status == "completed"
-            and provider_amount is not None
-            and abs(float(provider_amount) - float(action.amount)) >= 0.01
-        ):
+    for transaction_id, answer in zip(transaction_ids, answers, strict=True):
+        if isinstance(answer, BaseException):
             logger.error(
-                "Provider amount mismatch for stale transaction %s: "
-                "expected=%s received=%s",
-                action.id,
-                action.amount,
-                provider_amount,
+                "Provider status lookup failed for stale transaction %s",
+                transaction_id,
+                exc_info=answer,
             )
-            outcomes[action.id] = "error"
+            outcomes[transaction_id] = "error"
             continue
-
-        db.expire_all()
-        transaction = (
-            db.query(Transaction)
-            .filter(Transaction.id == action.id)
-            .with_for_update()
-            .one()
+        if answer.get("unavailable"):
+            outcomes[transaction_id] = "error"
+            continue
+        result = finalize_transaction(
+            db,
+            transaction_id,
+            status=answer.get("status") or "pending",
+            amount=answer.get("amount"),
         )
-        if (
-            transaction.status != TransactionStatus.pending
-            or transaction.customer_action
-            not in ("initiating", "processing_otp")
-        ):
-            outcomes[action.id] = transaction.status.value
-            continue
-
-        if provider_status == "completed":
-            transaction.status = TransactionStatus.completed
-            transaction.customer_action = "none"
-            transaction.action_expires_at = None
-            if (
-                transaction.transaction_type == TransactionType.repayment
-                and transaction.loan_id
-            ):
-                loan = (
-                    db.query(Loan)
-                    .filter(Loan.id == transaction.loan_id)
-                    .with_for_update()
-                    .first()
-                )
-                if loan and loan.status == LoanStatus.disbursed:
-                    loan.status = LoanStatus.repaid
-                    loan.repaid_at = datetime.utcnow()
-        elif provider_status == "failed":
-            transaction.status = TransactionStatus.failed
-            transaction.customer_action = "none"
-            transaction.action_expires_at = None
-        else:
-            retry_ttl = (
-                PROCESSING_ACTION_TTL
-                if transaction.customer_action == "processing_otp"
-                else INITIATING_ACTION_TTL
-            )
-            transaction.action_expires_at = datetime.utcnow() + retry_ttl
-            provider_status = "pending"
-
-        db.commit()
-        outcomes[action.id] = provider_status
+        if result.outcome in ("pending", "amount_mismatch"):
+            extend_stale_action(db, transaction_id)
+        outcomes[transaction_id] = (
+            "error"
+            if result.outcome == "amount_mismatch"
+            else result.transaction.status.value
+        )
     return outcomes
+
+
+def extend_stale_action(db: Session, transaction_id: int) -> None:
+    """Wait a little longer before asking about this payment again."""
+    db.query(Transaction).filter(
+        Transaction.id == transaction_id,
+        Transaction.status == TransactionStatus.pending,
+        Transaction.customer_action.in_(("initiating", "processing_otp")),
+    ).update(
+        {Transaction.action_expires_at: datetime.utcnow() + INITIATING_ACTION_TTL},
+        synchronize_session=False,
+    )
+    db.commit()
 
 
 def expire_customer_actions(
@@ -163,7 +116,11 @@ def expire_customer_actions(
     loan_id: int | None = None,
     transaction_type: TransactionType | None = None,
 ) -> int:
-    """Mark elapsed customer actions failed while retaining an expired label."""
+    """Mark elapsed customer actions failed while retaining an expired label.
+
+    The payer may still have approved the prompt: a success confirmed later
+    completes the transaction all the same.
+    """
     now = datetime.utcnow()
     query = db.query(Transaction).filter(
         Transaction.status == TransactionStatus.pending,

@@ -18,7 +18,9 @@ export default function TaskForm({ cooperativeId, task, onSaved, onCancel }) {
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    fetchWorkers(cooperativeId).then(setWorkers).catch(() => {})
+    fetchWorkers(cooperativeId)
+      .then(setWorkers)
+      .catch(err => setError(`Workers could not be loaded: ${err.message}`))
   }, [cooperativeId])
 
   function toggleWorker(id) {

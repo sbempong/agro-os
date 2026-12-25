@@ -16,11 +16,13 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.database.db import Base
+from app.database.types import MONEY
 
 
 class PayoutStatus(str, enum.Enum):
     pending = "pending"
     approved = "approved"
+    processing = "processing"  # transfer sent, result not confirmed yet
     paid = "paid"
     failed = "failed"
 
@@ -42,8 +44,9 @@ class WagePayout(Base):
     period_end = Column(Date, nullable=False)
     total_hours = Column(Float, default=0.0)
     total_shifts = Column(Integer, default=0)
-    wage_rate = Column(Float, nullable=False)
-    gross_amount = Column(Float, nullable=False)
+    wage_rate = Column(MONEY, nullable=False)
+    pay_type = Column(String, nullable=True)
+    gross_amount = Column(MONEY, nullable=False)
     status = Column(Enum(PayoutStatus), default=PayoutStatus.pending)
     approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     approved_at = Column(DateTime, nullable=True)

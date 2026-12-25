@@ -11,6 +11,7 @@ from app.models.work_task import WorkTask
 from app.models.worker import Worker
 from app.models.worker_attendance import Shift, WorkerAttendance
 from app.schemas.worker_attendance import AttendanceCreate, AttendanceResponse, AttendanceSummary
+from app.services import attendance_service
 from app.services.auth_service import (
     enforce_cooperative_scope,
     get_current_user,
@@ -43,7 +44,7 @@ def list_attendance(
         query = query.filter(WorkerAttendance.date >= date_from)
     if date_to:
         query = query.filter(WorkerAttendance.date <= date_to)
-    return query.order_by(WorkerAttendance.date.desc()).offset(skip).limit(limit).all()
+    return query.order_by(WorkerAttendance.date.desc(), WorkerAttendance.id.desc()).offset(skip).limit(limit).all()
 
 
 @router.post("/", response_model=AttendanceResponse, status_code=201)
@@ -56,16 +57,6 @@ def log_attendance(
     enforce_cooperative_scope(current_user, cooperative_id)
     coop = db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
     require_solo_farm(coop)
-    worker = (
-        db.query(Worker)
-        .filter(
-            Worker.id == data.worker_id,
-            Worker.cooperative_id == cooperative_id,
-        )
-        .first()
-    )
-    if not worker:
-        raise HTTPException(status_code=404, detail="Worker not found")
     if data.work_task_id is not None:
         task = (
             db.query(WorkTask)
@@ -88,10 +79,41 @@ def log_attendance(
         logged_by=current_user.id if current_user else None,
         notes=data.notes,
     )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-    return record
+    try:
+        return attendance_service.log_shift(db, record)
+    except attendance_service.WorkerNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except attendance_service.DuplicateAttendance as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except attendance_service.TooManyHours as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/{attendance_id}", status_code=204)
+def delete_attendance(
+    attendance_id: int,
+    cooperative_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(require_roles("admin", "farm_owner", "farm_manager")),
+):
+    """Remove a wrong entry so the shift can be logged again."""
+    enforce_cooperative_scope(current_user, cooperative_id)
+    coop = db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
+    require_solo_farm(coop)
+    record = (
+        db.query(WorkerAttendance)
+        .filter(
+            WorkerAttendance.id == attendance_id,
+            WorkerAttendance.cooperative_id == cooperative_id,
+        )
+        .first()
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Attendance record not found")
+    try:
+        attendance_service.remove_shift(db, record)
+    except attendance_service.AttendanceAlreadyInPayroll as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/summary", response_model=list[AttendanceSummary])

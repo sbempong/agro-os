@@ -76,16 +76,6 @@ export function formatProductionQuantity(value, unit) {
   return `${Number(value).toLocaleString()} ${unit || 'kg'}`
 }
 
-export function totalsByUnit(records, valueForRecord) {
-  return records.reduce((totals, record) => {
-    const value = valueForRecord(record)
-    if (value == null) return totals
-    const unit = productionUnit(record)
-    totals[unit] = (totals[unit] || 0) + value
-    return totals
-  }, {})
-}
-
 export function formatUnitTotals(totals) {
   const entries = Object.entries(totals)
   if (entries.length === 0) return '—'

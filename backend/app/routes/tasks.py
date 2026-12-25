@@ -41,6 +41,18 @@ def _load_cooperative_workers(
     return workers
 
 
+async def _notify_assigned(db: Session, task: WorkTask, workers: list[Worker]) -> None:
+    """Text newly assigned workers. The task stands if the SMS cannot be sent."""
+    phones = [worker.phone for worker in workers if worker.phone]
+    if phones:
+        await CommunicationsService().send_notices(
+            recipients=phones,
+            message=f"New task assigned: {task.title} on {task.scheduled_date}",
+            db=db,
+            cooperative_id=task.cooperative_id,
+        )
+
+
 @router.get("/", response_model=list[TaskResponse])
 def list_tasks(
     cooperative_id: int = Query(...),
@@ -57,7 +69,7 @@ def list_tasks(
     query = db.query(WorkTask).options(joinedload(WorkTask.assignments)).filter(WorkTask.cooperative_id == cooperative_id)
     if status:
         query = query.filter(WorkTask.status == TaskStatus(status))
-    return query.order_by(WorkTask.scheduled_date.desc()).offset(skip).limit(limit).all()
+    return query.order_by(WorkTask.scheduled_date.desc(), WorkTask.id.desc()).offset(skip).limit(limit).all()
 
 
 @router.post("/", response_model=TaskResponse, status_code=201)
@@ -101,16 +113,7 @@ async def create_task(
     db.commit()
     db.refresh(task)
 
-    if workers:
-        comm = CommunicationsService()
-        for worker in workers:
-            if worker.phone:
-                await comm.send_single_sms(
-                    recipient=worker.phone,
-                    message=f"New task assigned: {task.title} on {task.scheduled_date}",
-                    db=db,
-                    cooperative_id=cooperative_id,
-                )
+    await _notify_assigned(db, task, workers)
 
     return db.query(WorkTask).options(joinedload(WorkTask.assignments)).filter(WorkTask.id == task.id).first()
 
@@ -178,15 +181,6 @@ async def assign_workers(
     db.commit()
     db.refresh(task)
 
-    if new_workers:
-        comm = CommunicationsService()
-        for worker in new_workers:
-            if worker.phone:
-                await comm.send_single_sms(
-                    recipient=worker.phone,
-                    message=f"New task assigned: {task.title} on {task.scheduled_date}",
-                    db=db,
-                    cooperative_id=cooperative_id,
-                )
+    await _notify_assigned(db, task, new_workers)
 
     return task

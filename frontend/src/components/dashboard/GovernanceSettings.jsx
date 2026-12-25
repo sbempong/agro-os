@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { Loader2, Plus, RefreshCw } from 'lucide-react'
 import {
   fetchCooperativeUsers,
@@ -40,7 +40,7 @@ export default function GovernanceSettings({ cooperativeId }) {
   const [error, setError] = useState('')
   const [restricted, setRestricted] = useState(false)
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
@@ -56,11 +56,11 @@ export default function GovernanceSettings({ cooperativeId }) {
       }
     }
     setLoading(false)
-  }
+  }, [cooperativeId])
 
   useEffect(() => {
     load()
-  }, [])
+  }, [load])
 
   async function handleInvite(event) {
     event.preventDefault()

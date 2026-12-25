@@ -37,7 +37,7 @@ def list_farm_productions(
         query = query.filter(FarmProduction.crop_type.ilike(f"%{crop_type}%"))
     if season:
         query = query.filter(FarmProduction.season == season)
-    return query.order_by(FarmProduction.planted_date.desc()).offset(skip).limit(limit).all()
+    return query.order_by(FarmProduction.planted_date.desc(), FarmProduction.id.desc()).offset(skip).limit(limit).all()
 
 
 @router.post("/", response_model=FarmProductionResponse, status_code=201)

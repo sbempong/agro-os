@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Plus, UserMinus, UserCheck, Pencil } from 'lucide-react'
 import { fetchWorkers, deleteWorker } from '../../api/workers'
+import { formatWageRate } from '../../utils/pay'
 import DashboardTableToolbar from './DashboardTableToolbar'
 import DashboardPagination from './DashboardPagination'
 import WorkerForm from './WorkerForm'
@@ -17,16 +18,16 @@ export default function Workers({ cooperativeId }) {
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
 
-  function loadWorkers() {
+  const loadWorkers = useCallback(() => {
     if (!cooperativeId) return
     setLoading(true)
     fetchWorkers(cooperativeId)
       .then(setWorkers)
       .catch(setError)
       .finally(() => setLoading(false))
-  }
+  }, [cooperativeId])
 
-  useEffect(() => { loadWorkers() }, [cooperativeId])
+  useEffect(() => { loadWorkers() }, [loadWorkers])
 
   const filtered = workers.filter(w =>
     !search || w.name.toLowerCase().includes(search.toLowerCase()) || w.phone.includes(search)
@@ -74,7 +75,7 @@ export default function Workers({ cooperativeId }) {
             <tr key={w.id}>
               <td>{w.name}</td>
               <td>{w.phone}</td>
-              <td>GHS {w.wage_rate?.toFixed(2)}</td>
+              <td>{formatWageRate(w.wage_rate, w.pay_type)}</td>
               <td>{w.pay_type || 'daily'}</td>
               <td>{w.hire_date || '—'}</td>
               <td><span className="badge">{w.role}</span></td>

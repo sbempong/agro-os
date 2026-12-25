@@ -31,6 +31,17 @@ and receives `403` elsewhere.
 Authenticated reads and writes are constrained to the user's cooperative;
 request body and query-string cooperative IDs cannot override that scope.
 
+New passwords need at least 8 characters and at most 72 bytes (bcrypt's limit).
+Changing a password requires the current one, except for the forced first
+change. A change or reset revokes every refresh token and invalidates access
+tokens already issued, which carry a keyed fingerprint of the password hash.
+
+Replaying a rotated refresh token revokes every session for that user. A replay
+within 30 seconds of the rotation is only refused, because two browser tabs can
+refresh at once; theft replayed inside that window is therefore not detected.
+
+Emails are stored lower-case and matched case-insensitively.
+
 Password reset and staff invitations use 15-minute, single-use tokens. There
 is no email provider yet: tokens are written to the backend log for an
 operator to relay. Delivery through an `EmailProvider` port and a short
@@ -94,8 +105,10 @@ unset. Development and test environments may omit these secrets.
 ## Tenant Isolation
 
 **Decision: API-only tenancy.** Cross-cooperative isolation is enforced solely
-by the FastAPI layer; database row-level security (RLS) is *not* deployed and
-is not relied on. The full decision record, requirements table, and threat
+by the FastAPI layer; no row-level security (RLS) policies are deployed or
+relied on. RLS is switched on with no policies (migration 026) only so that
+Supabase's own REST API serves nothing; the backend owns the tables and is
+exempt. The full decision record, requirements table, and threat
 model live in
 [docs/architecture/tenancy-decision.md](docs/architecture/tenancy-decision.md).
 
@@ -138,9 +151,16 @@ defense-in-depth layer are listed there under *Future work*.
 ## Rate Limits
 
 Abuse-sensitive POST routes use per-client, one-minute limits: login 10,
-webhook callbacks 120, SMS sends 5, and dues collection 10. A rejected
-request returns HTTP 429 with `Retry-After`. Limits can be adjusted with the
-`RATE_LIMIT_*` environment variables; health probes are always exempt.
+webhook callbacks 120, SMS sends 5, dues collection 10, session refresh 60, and
+10 each for signup, password reset, invites, change-password and pre-checkout.
+Login attempts on one account are also limited over 15 minutes: 10 per address
+and 100 in total, with addresses that signed in to it recently exempt from the
+total so the owner is not locked out. A rejected request returns HTTP 429 with
+`Retry-After`. Limits can be adjusted with the `RATE_LIMIT_*` environment
+variables; health probes are always exempt.
+
+Behind a proxy, set `TRUSTED_PROXY_HOPS` so clients are told apart; see
+[docs/deployment.md](docs/deployment.md). Counters are kept in each process.
 
 ## Data Privacy
 

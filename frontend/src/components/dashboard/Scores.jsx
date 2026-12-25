@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { fetchFarmerTrustScore, recalculateTrustScore } from '../../api/farmers'
 import { exportDashboardReport } from '../../api/reports'
+import { formatTransportError } from '../../api/config'
 import { dashboardPath } from '../../constants/routes'
 import { RefreshCw, Loader2 } from 'lucide-react'
 import { ScoresSkeleton, Skeleton } from './DashboardSkeleton'
@@ -33,32 +34,41 @@ function creditRecommendation(score) {
 }
 
 // ── Detail panel ─────────────────────────────────────────────────────────────
-function ScoreDetail({ farmer }) {
+function ScoreDetail({ farmer, onScoreChanged }) {
   const [breakdown, setBreakdown] = useState(null)
   const [loadingBreakdown, setLoadingBreakdown] = useState(false)
   const [recalculating, setRecalculating] = useState(false)
+  const [error, setError] = useState(null)
+  const farmerId = farmer?.id
+  const trustScore = farmer?.trust_score
 
   useEffect(() => {
-    if (!farmer) return
+    if (farmerId == null) return undefined
     setBreakdown(null)
+    setError(null)
     // Only fetch breakdown if a score has been calculated — avoids a 404
-    if (!farmer.trust_score || farmer.trust_score === 0) {
+    if (!trustScore) {
       setLoadingBreakdown(false)
-      return
+      return undefined
     }
+    // Another member may be selected before this one's breakdown arrives.
+    let current = true
     setLoadingBreakdown(true)
-    fetchFarmerTrustScore(farmer.id)
-      .then(data => { setBreakdown(data); setLoadingBreakdown(false) })
-      .catch(() => setLoadingBreakdown(false))
-  }, [farmer?.id, farmer?.trust_score])
+    fetchFarmerTrustScore(farmerId)
+      .then(data => { if (current) setBreakdown(data) })
+      .catch(err => { if (current) setError(`The score breakdown could not be loaded. ${formatTransportError(err)}`) })
+      .finally(() => { if (current) setLoadingBreakdown(false) })
+    return () => { current = false }
+  }, [farmerId, trustScore])
 
   const handleRecalculate = async () => {
     setRecalculating(true)
+    setError(null)
     try {
-      const updated = await recalculateTrustScore(farmer.id)
-      if (updated) setBreakdown(updated)
-    } catch {
-      // keep existing breakdown; button re-enables in finally
+      setBreakdown(await recalculateTrustScore(farmer.id))
+      onScoreChanged?.()
+    } catch (err) {
+      setError(`The score could not be recalculated. ${formatTransportError(err)}`)
     } finally {
       setRecalculating(false)
     }
@@ -67,8 +77,9 @@ function ScoreDetail({ farmer }) {
   if (!farmer) return null
 
   const score = farmer.trust_score ? Math.round(farmer.trust_score) : 0
-  const eligible = score >= 68
-  const { band, rec } = creditRecommendation(score)
+  // Compare the exact score: 67.6 shows as 68 but does not reach the threshold.
+  const eligible = farmer.trust_score >= 68
+  const { band, rec } = creditRecommendation(farmer.trust_score || 0)
 
   return (
     <div className="admin-card score-detail-card">
@@ -91,7 +102,7 @@ function ScoreDetail({ farmer }) {
         <div className="decision-copy">
           {eligible
             ? `This member meets the credit threshold. Trust score: ${score}/100.`
-            : `Trust score (${score}/100) is below the 68-point credit threshold.`}
+            : `Trust score (${Number((farmer.trust_score || 0).toFixed(1))}/100) is below the 68-point credit threshold.`}
         </div>
       </div>
 
@@ -114,12 +125,14 @@ function ScoreDetail({ farmer }) {
             </div>
           ))}
         </div>
-      ) : (
+      ) : !error && (
         <div style={{ padding: '12px 0', color: 'var(--muted)', fontSize: 13 }}>
           No trust score breakdown available yet. Record payments, production, and{' '}
           <a href={dashboardPath('attendance')} style={{ fontWeight: 600 }}>meeting attendance</a>, then recalculate.
         </div>
       )}
+
+      {error && <div className="dashboard-inline-error" role="status">{error}</div>}
 
       {/* Recalculate button */}
       <div style={{ marginTop: 16 }}>
@@ -155,7 +168,7 @@ function ScoreDetail({ farmer }) {
 }
 
 // ── Main Scores page ──────────────────────────────────────────────────────────
-export default function Scores({ farmers = [], cooperativeId, loading }) {
+export default function Scores({ farmers = [], cooperativeId, loading, onScoreChanged }) {
   const [selectedId, setSelectedId] = useState(null)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState('')
@@ -242,7 +255,7 @@ export default function Scores({ farmers = [], cooperativeId, loading }) {
             </div>
             {table.pageRows.map(farmer => {
               const score = farmer.trust_score ? Math.round(farmer.trust_score) : 0
-              const eligible = score >= 68
+              const eligible = farmer.trust_score >= 68
               const isSelected = farmer.id === (selectedFarmer?.id)
               return (
                 <button
@@ -277,7 +290,7 @@ export default function Scores({ farmers = [], cooperativeId, loading }) {
         </div>
 
         {/* ── Right: detail panel ── */}
-        {selectedFarmer && <ScoreDetail farmer={selectedFarmer} />}
+        {selectedFarmer && <ScoreDetail key={selectedFarmer.id} farmer={selectedFarmer} onScoreChanged={onScoreChanged} />}
       </div>
 
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>

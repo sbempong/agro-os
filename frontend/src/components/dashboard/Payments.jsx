@@ -10,19 +10,23 @@ function fmtGHS(amount) {
   return `GHS ${Number(amount).toLocaleString('en-GH', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
 }
 
+function farmerName(transaction) {
+  return transaction.member_name || `Farmer #${transaction.farmer_id}`
+}
+
 // ── Main Component ────────────────────────────────────────────────────────
-export default function Payments({ farmers = [], transactions = [], cooperativeId, loading, onRefresh, dataStale = false }) {
+export default function Payments({ transactions = [], total = transactions.length, stats = null, cooperativeId, loading, onRefresh, dataStale = false }) {
   const [exporting, setExporting] = useState(false)
   const [processingTransaction, setProcessingTransaction] = useState(null)
   const [operationError, setOperationError] = useState('')
   const [exportError, setExportError] = useState('')
 
-  const completed = transactions.filter(t => t.status === 'completed')
-  const totalCollected = completed.reduce((s, t) => s + t.amount, 0)
-
+  // Counted by the server over every payment, not over the loaded rows.
+  const totalCollected = stats?.collected_amount ?? 0
+  const completedCount = stats?.completed_count ?? 0
+  const ussdAmount = stats?.ussd_amount ?? 0
+  const momoAmount = stats?.other_channel_amount ?? 0
   const ussdChannels = ['13', '6', '7']
-  const ussdAmount = completed.filter(t => ussdChannels.includes(t.channel)).reduce((s, t) => s + t.amount, 0)
-  const momoAmount = completed.filter(t => !ussdChannels.includes(t.channel) && t.channel).reduce((s, t) => s + t.amount, 0)
 
   const ussdPct = totalCollected > 0 ? Math.round((ussdAmount / totalCollected) * 100) : 0
   const momoPct = totalCollected > 0 ? Math.round((momoAmount / totalCollected) * 100) : 0
@@ -31,13 +35,9 @@ export default function Payments({ farmers = [], transactions = [], cooperativeI
     () => [...transactions].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)),
     [transactions],
   )
-  const farmerName = useCallback(
-    transaction => farmers.find(f => f.id === transaction.farmer_id)?.name || `Farmer #${transaction.farmer_id}`,
-    [farmers],
-  )
   const searchableText = useCallback(
     transaction => `${farmerName(transaction)} ${transaction.id} ${transaction.channel || ''}`,
-    [farmerName],
+    [],
   )
   const statusValue = useCallback(transaction => transaction.status, [])
   const dateValue = useCallback(transaction => transaction.created_at, [])
@@ -112,14 +112,14 @@ export default function Payments({ farmers = [], transactions = [], cooperativeI
       </div>
       {dataStale && (
         <div className="info-banner" role="status" style={{ marginBottom: 16 }}>
-          Collections are paused until members and payments refresh successfully.
+          Collections are paused until payments refresh successfully.
         </div>
       )}
       {operationError && <div className="dashboard-inline-error" role="alert">{operationError}</div>}
 
       <div className="pay-stats">
         {[
-          ['Total collected', totalCollected > 0 ? fmtGHS(totalCollected) : '—', `${completed.length} completed payment${completed.length !== 1 ? 's' : ''}`],
+          ['Total collected', totalCollected > 0 ? fmtGHS(totalCollected) : '—', `${completedCount} completed payment${completedCount !== 1 ? 's' : ''}`],
           ['Via MoMo / card', momoAmount > 0 ? fmtGHS(momoAmount) : '—', momoPct > 0 ? `${momoPct}% of total` : 'No card payments yet'],
           ['Via USSD', ussdAmount > 0 ? fmtGHS(ussdAmount) : '—', ussdPct > 0 ? `${ussdPct}% of total` : 'No USSD payments yet'],
         ].map(([lbl, val, sub]) => (
@@ -134,7 +134,7 @@ export default function Payments({ farmers = [], transactions = [], cooperativeI
       <div className="admin-card">
         <div className="admin-card-head">
           <span className="admin-card-title serif">Payment history</span>
-          <span className="admin-card-action">{transactions.length} record{transactions.length !== 1 ? 's' : ''}</span>
+          <span className="admin-card-action">{total.toLocaleString()} record{total !== 1 ? 's' : ''}</span>
         </div>
 
         {table.filteredRows.length === 0 ? (
@@ -149,8 +149,7 @@ export default function Payments({ farmers = [], transactions = [], cooperativeI
               {['Member', 'Amount', 'Method', 'Date', 'Status'].map(h => <span key={h} className="pt-lbl">{h}</span>)}
             </div>
             {table.pageRows.map(tx => {
-              const farmer = farmers.find(f => f.id === tx.farmer_id)
-              const name = farmer ? farmer.name : `Farmer #${tx.farmer_id}`
+              const name = farmerName(tx)
               const channelLabel = {
                 ussdk: 'Farmer USSD',
                 moolre_ussd: 'Farmer USSD',

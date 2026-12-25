@@ -8,6 +8,7 @@ import pytest
 
 from app.models.models import (
     CommunicationLog,
+    Cooperative,
     Loan,
     Transaction,
     TransactionStatus,
@@ -390,12 +391,10 @@ def test_disburse_loan(client, farmer):
     assert mock_status.call_args.kwargs["id_type"] == "2"
 
 
-def test_disburse_loan_uses_platform_wallet(client, farmer, cooperative):
+def test_disburse_loan_uses_platform_wallet(client, farmer, cooperative, db):
     service = MoolreService()
-    client.put(
-        f"/cooperatives/{cooperative['id']}",
-        json={"wallet_account_id": "COOP-WALLET-999"},
-    )
+    db.get(Cooperative, cooperative["id"]).wallet_account_id = "COOP-WALLET-999"
+    db.commit()
     create_resp = client.post(
         "/loans/", json={"farmer_id": farmer["id"], "amount": 250.0}
     )
@@ -670,11 +669,9 @@ def test_admin_repayment_otp_endpoint_is_removed(client, farmer):
     assert resp.status_code == 404
 
 
-def test_repay_loan_uses_cooperative_account(client, farmer, cooperative):
-    client.put(
-        f"/cooperatives/{cooperative['id']}",
-        json={"wallet_account_id": "COOP-REPAY-888"},
-    )
+def test_repay_loan_uses_cooperative_account(client, farmer, cooperative, db):
+    db.get(Cooperative, cooperative["id"]).wallet_account_id = "COOP-REPAY-888"
+    db.commit()
     loan_id = _approve_and_disburse(client, farmer, 120.0)
 
     with (

@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Plus, Pencil, XCircle, CheckCircle } from 'lucide-react'
 import { fetchTasks, updateTask } from '../../api/tasks'
+import { isTruncated } from '../../api/pages'
+import { LoadError, PartialListNotice } from './DashboardNotices'
 import DashboardTableToolbar from './DashboardTableToolbar'
 import DashboardPagination from './DashboardPagination'
 import TaskForm from './TaskForm'
@@ -25,16 +27,17 @@ export default function Tasks({ cooperativeId }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
 
-  function loadTasks() {
+  const loadTasks = useCallback(() => {
     if (!cooperativeId) return
     setLoading(true)
+    setError(null)
     fetchTasks(cooperativeId, statusFilter || undefined)
       .then(setTasks)
       .catch(setError)
       .finally(() => setLoading(false))
-  }
+  }, [cooperativeId, statusFilter])
 
-  useEffect(() => { loadTasks() }, [cooperativeId, statusFilter])
+  useEffect(() => { loadTasks() }, [loadTasks])
 
   useEffect(() => { setPage(0) }, [search, statusFilter])
 
@@ -52,17 +55,22 @@ export default function Tasks({ cooperativeId }) {
   }
 
   if (loading) return <div className="skeleton-box" style={{ height: 400 }} />
-  if (error) return <div className="error-banner">Failed to load tasks</div>
+  if (error) return <LoadError title="Tasks could not be loaded." errors={[error]} onRetry={loadTasks} />
 
   return (
     <div className="section-card">
       <div className="section-header">
-        <h2>Tasks ({tasks.length})</h2>
+        <h2>Tasks ({tasks.length}{isTruncated(tasks) ? '+' : ''})</h2>
         <button className="btn btn-primary" onClick={() => { setEditingTask(null); setShowForm(true) }}>
           <Plus size={16} /> Create Task
         </button>
       </div>
 
+      {isTruncated(tasks) && (
+        <PartialListNotice>
+          Showing the latest {tasks.length.toLocaleString()} tasks. Search covers only these; filter by status to narrow the list.
+        </PartialListNotice>
+      )}
       <div className="dashboard-table-toolbar">
         <div className="dashboard-table-filters">
           <DashboardTableToolbar search={search} onSearch={setSearch} />

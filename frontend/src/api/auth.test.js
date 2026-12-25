@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchCurrentUser, isAuthTokenUsable, refreshAccessToken, REFRESH_KEY, signup, storeAuthSession, TOKEN_KEY, userFromAuthToken, userFromLoginResponse, userFromMeResponse } from './auth'
+import { fetchJson } from './config'
+import { changePassword, fetchCurrentUser, login, isAuthTokenUsable, refreshAccessToken, REFRESH_KEY, signup, storeAuthSession, TOKEN_KEY, userFromAuthToken, userFromLoginResponse, userFromMeResponse } from './auth'
 
 function tokenWithExpiry(exp) {
   const payload = globalThis.btoa(JSON.stringify({ sub: 'admin@example.com', exp }))
@@ -112,6 +113,90 @@ describe('auth api', () => {
     expect(localStorage.getItem(REFRESH_KEY)).toBe('refresh-2')
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(REFRESH_KEY)
+  })
+
+  describe('when a refresh does not succeed', () => {
+    const response = (status, body = {}) => new globalThis.Response(JSON.stringify(body), { status })
+
+    afterEach(() => {
+      localStorage.clear()
+      vi.unstubAllGlobals()
+    })
+
+    it.each([
+      ['a server error', () => Promise.resolve(response(503))],
+      ['a rate limit', () => Promise.resolve(response(429))],
+      ['no connection', () => Promise.reject(new TypeError('offline'))],
+    ])('keeps the session after %s and reports a retryable error', async (_name, refresh) => {
+      storeAuthSession({ access_token: 'old', refresh_token: 'refresh-1' })
+      vi.spyOn(globalThis, 'fetch').mockImplementation(url =>
+        url.endsWith('/auth/refresh') ? refresh() : Promise.resolve(response(401)))
+
+      await expect(fetchJson('https://api.test/loans/')).rejects.toMatchObject({ status: 503 })
+
+      expect(localStorage.getItem(TOKEN_KEY)).toBe('old')
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('refresh-1')
+    })
+
+    it('ends the session when the refresh token is refused', async () => {
+      window.history.replaceState(null, '', '/login')
+      storeAuthSession({ access_token: 'old', refresh_token: 'refresh-1' })
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => response(401))
+
+      await expect(fetchJson('https://api.test/loans/')).rejects.toMatchObject({ status: 401 })
+
+      expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
+      expect(localStorage.getItem(REFRESH_KEY)).toBeNull()
+    })
+
+    it('uses the tokens of another tab that refreshed while this one waited', async () => {
+      storeAuthSession({ access_token: 'old', refresh_token: 'refresh-1' })
+      const request = vi.fn(async (_name, run) => {
+        storeAuthSession({ access_token: 'other-tab', refresh_token: 'refresh-2' })
+        return run()
+      })
+      vi.stubGlobal('navigator', { locks: { request } })
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+
+      await expect(refreshAccessToken()).resolves.toBe('other-tab')
+
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('uses the tokens of another tab that won the race without locks', async () => {
+      storeAuthSession({ access_token: 'old', refresh_token: 'refresh-1' })
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        storeAuthSession({ access_token: 'other-tab', refresh_token: 'refresh-2' })
+        return response(401)
+      })
+
+      await expect(refreshAccessToken()).resolves.toBe('other-tab')
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('refresh-2')
+    })
+  })
+
+  it('shows validation errors as text', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new globalThis.Response(JSON.stringify({
+      detail: [
+        { loc: ['body', 'email'], msg: 'value is not a valid email address', type: 'value_error' },
+        { loc: ['body', 'password'], msg: 'Value error, Password must be at least 8 characters long.', type: 'value_error' },
+      ],
+    }), { status: 422 }))
+
+    await expect(login('nope', 'x')).rejects.toThrow(
+      'Email: value is not a valid email address; Password must be at least 8 characters long.',
+    )
+  })
+
+  it('sends the current password when changing it and returns the new tokens', async () => {
+    const tokens = { access_token: 'new', refresh_token: 'refresh-2' }
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response(JSON.stringify(tokens)))
+    await expect(changePassword('tok', 'new-password', 'old-password')).resolves.toEqual(tokens)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      new_password: 'new-password',
+      current_password: 'old-password',
+    })
   })
 
   it('does not retry a signup after a transport failure', async () => {

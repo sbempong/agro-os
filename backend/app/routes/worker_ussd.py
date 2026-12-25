@@ -3,6 +3,7 @@ from datetime import date
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.adapters.at_adapter import verify_callback_secret
 from app.database.db import get_db
 from app.models.worker import Worker
 from app.models.work_task import TaskStatus, WorkTask
@@ -16,7 +17,13 @@ def resolve_worker(phone: str, db: Session) -> Worker | None:
     return db.query(Worker).filter(Worker.phone == phone, Worker.status == "active").first()
 
 
-@router.post("/menu", response_model=UssdResponse)
+# The caller is identified only by the phone number in the body, so the gateway
+# must prove itself or anyone could read a worker's pay.
+@router.post(
+    "/menu",
+    response_model=UssdResponse,
+    dependencies=[Depends(verify_callback_secret)],
+)
 def worker_menu(req: UssdRequest, db: Session = Depends(get_db)):
     worker = resolve_worker(req.phone, db)
     if not worker:
@@ -55,7 +62,13 @@ def worker_menu(req: UssdRequest, db: Session = Depends(get_db)):
                 db.query(WagePayout)
                 .filter(
                     WagePayout.worker_id == worker.id,
-                    WagePayout.status.in_([PayoutStatus.approved, PayoutStatus.paid]),
+                    WagePayout.status.in_(
+                        [
+                            PayoutStatus.approved,
+                            PayoutStatus.processing,
+                            PayoutStatus.paid,
+                        ]
+                    ),
                 )
                 .order_by(WagePayout.created_at.desc())
                 .limit(3)

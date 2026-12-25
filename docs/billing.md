@@ -20,7 +20,7 @@ prices live in `backend/app/services/plans.py`; payment intents in
 
 | Status | Meaning | Effective plan |
 |---|---|---|
-| `trial` | 14-day Growth trial started at free signup. | `growth` until `subscription_expires_at`, then the account drops to the free tier. |
+| `trial` | 14-day trial started at free signup. | `growth` for a cooperative, `solo` for a solo farm (`trial_plan_key`), until `subscription_expires_at`, then the account drops to the free tier. |
 | `active` | Free tier (`starter`, no expiry) **or** paid plan inside its 30-day period. | `subscription_plan` |
 | `past_due` | Paid period ended; 7-day grace period in which access continues so a late renewal does not interrupt operations. | `subscription_plan` while in grace |
 | `expired` | Grace period ended without payment. | `starter` (the paid plan remains on record so a renewal restores it) |
@@ -86,9 +86,11 @@ effective plan into decisions:
 
 | Helper | Use |
 |---|---|
-| `assert_within_limit(db, coop, "max_members" \| "max_workers", current_count=None)` | Band-aware cap. Raises 403 `plan_limit_reached`; or `feature_not_in_plan` when the plan has no such module at all (Starter has no workers, Solo has no members). `0` means unlimited only when the module is included. |
-| `assert_sms_quota(db, coop, recipients)` | Monthly quota on `sms_per_month`; resets the counter when the calendar month rolls over. Raises 403 `sms_quota_exceeded`. Returns the projected total to persist after a successful send. |
+| `assert_within_limit(db, coop, "max_members" \| "max_workers", current_count=None)` | Band-aware cap. Locks the cooperative until the caller commits, so concurrent requests cannot share the last place. Raises 403 `plan_limit_reached`; or `feature_not_in_plan` when the plan has no such module at all (Starter has no workers, Solo has no members). `0` means unlimited only when the module is included. |
+| `assert_sms_quota(db, coop, recipients)` | Monthly quota on `sms_per_month`; resets the counter when the calendar month rolls over. Raises 403 `sms_quota_exceeded`. Returns the projected total. |
+| `reserve_sms(db, coop_id, recipients)` / `release_sms(...)` | Take messages from the quota under a lock before sending; give back those the provider definitely refused. `CommunicationsService` calls these, routes do not. |
 | `assert_feature(db, coop, "loans")` / `require_feature("loans")` | Feature flag from `feature_keys` in the catalogue. Raises 403 `feature_not_in_plan`. The dependency form is a no-op when auth is disabled (mirrors `require_roles`). |
+| `require_feature_to_write("commerce", always_allowed=(...))` | Router dependency: reads stay open, changes need the feature. Handlers in `always_allowed` work on any plan. |
 | `require_active_subscription(feature=None)` (lifecycle) | 402 `subscription_required` when the caller has no live paid plan. |
 | `usage_summary(db, coop)` | Payload for `GET /cooperatives/{id}/usage`. |
 
@@ -110,7 +112,8 @@ billing panel) and shows usage bars from the usage endpoint in Settings.
 | Growth `base` / `plus_50` / `plus_100` | members | 50 / 100 / 200 | module not included | 1,000 |
 | Solo `w20` / `w50` / `w100` / `custom` | workers | module not included | 20 / 50 / 100 / unlimited | 200 |
 | Enterprise | — | unlimited | unlimited | 999,999 |
-| Trial (free signup) | Growth default band | 50 | module not included | 1,000 |
+| Trial, cooperative | Growth default band | 50 | module not included | 1,000 |
+| Trial, solo farm | Solo default band | module not included | 20 | 200 |
 
 A recorded band only applies while its plan is the effective plan; a lapsed
 Growth `plus_100` cooperative is enforced at Starter's 10 members.
@@ -119,12 +122,22 @@ Growth `plus_100` cooperative is enforced at Starter's 10 members.
 
 | Surface | Gate |
 |---|---|
-| `POST /farmers/` (member create) | `assert_within_limit(..., "max_members")` |
-| `POST /communications/sms/broadcast` | `assert_sms_quota` |
+| `POST /farmers/`, and `PUT /farmers/{id}` when it makes a member active | `assert_within_limit(..., "max_members")` |
+| `POST /workers/`, and `PATCH /workers/{id}` when it makes a worker active | `assert_within_limit(..., "max_workers")` |
+| Broadcasts and dues reminders | SMS quota for members with SMS consent; 403 and nothing is sent when it is too small |
+| Announcement and task SMS | SMS quota; the announcement or task is saved without SMS when it is too small. Announcements report this in `sms_message`, and a `skipped_no_quota` log row is kept |
+| Payment, loan, settlement and wage SMS | never blocked and not counted |
+| Changes under `/intakes`, `/aggregation-batches`, `/buyers`, `/sales`, `/settlements` | `require_feature_to_write("commerce")`, except disbursing, retrying and reconciling a settlement |
+| Recording a meeting (`POST /meetings/attendance`) | `require_feature_to_write("members")`: every cooperative plan, but not Solo |
+| Changes under `/workers`, `/tasks`, `/attendance`, `/production/farm` | `require_feature_to_write` with `workers`, `tasks`, `attendance`, `farm_production`; deactivating a worker always works |
 | `/loans/*` (router-level) | `require_feature("loans")` — AgroCredit is Growth+ |
 | `/api/farmers`, `/api/agro-ai/*` (router-level) | `require_feature("scores")` |
 | Farmer loan request via USSD / USSDK | `create_farmer_loan_request` checks `has_feature(effective_plan, "loans")` and ends the session with an explanatory message |
-| `POST /workers/` cap and payroll feature | tracked in #260 (uses the same helpers) |
+| `/payroll/*` | `assert_feature("payroll")` inside the routes |
+
+**Lapsed plans.** Lists, details and CSV exports are never gated, so customers
+keep access to their records. Settlements that were already approved can still
+be paid, because that money is owed to farmers whatever the plan.
 
 **Documented exception — member USSD menu.** The USSD menu itself (balance,
 dues, announcements, link phone) is *not* gated on the `ussd` feature key even

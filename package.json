@@ -6,13 +6,13 @@
     "dev": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
     "preview": "npm --prefix frontend run preview",
-    "api": "cd backend && ../.venv/bin/uvicorn main:app --reload",
-    "train:ai": "PYTHONPATH=backend .venv/bin/python -m app.agro_ai.train",
-    "test:backend": "PYTHONPATH=backend .venv/bin/python -m pytest backend/tests",
-    "purge:demo": "PYTHONPATH=backend .venv/bin/python backend/scripts/purge_demo_data.py",
-    "purge:demo:dry-run": "PYTHONPATH=backend .venv/bin/python backend/scripts/purge_demo_data.py --dry-run",
+    "api": "node scripts/backend.mjs api",
+    "train:ai": "node scripts/backend.mjs train-ai",
+    "test:backend": "node scripts/backend.mjs test",
+    "purge:demo": "node scripts/backend.mjs purge-demo",
+    "purge:demo:dry-run": "node scripts/backend.mjs purge-demo --dry-run",
     "test:frontend": "npm --prefix frontend run test",
-    "setup:backend": "python3 -m venv .venv && .venv/bin/python -m pip install -r backend/requirements.txt",
+    "setup:backend": "node scripts/backend.mjs setup",
     "setup:frontend": "npm --prefix frontend install"
   }
 }
