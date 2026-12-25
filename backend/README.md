@@ -19,7 +19,7 @@ The AgroOS FastAPI backend exposes the AgroOS API, handles Moolre webhooks, calc
 ### Prerequisites
 
 - Python 3.10+
-- Node.js 18+ (for `npm run` scripts)
+- Node.js 22.22.2+ (for `npm run` scripts)
 - A Supabase project **or** use the in-memory SQLite that the test suite spins up automatically
 
 ### Installation
@@ -51,7 +51,8 @@ See the [Environment Variables](#environment-variables) table below for all keys
 npm run api
 
 # Or from backend/ directly:
-../.venv/bin/uvicorn main:app --reload
+../.venv/bin/uvicorn main:app --reload        # Linux, macOS
+..\.venv\Scripts\uvicorn main:app --reload    # Windows
 ```
 
 API available at `http://localhost:8000`  
@@ -137,7 +138,7 @@ npm run test:backend
 # pytest tests/   ← wrong, import paths will break
 ```
 
-The `npm run test:backend` script sets `PYTHONPATH=backend` before invoking pytest, which is required for `from app.x import y` imports to resolve. The test suite uses an in-memory SQLite database created per-session in `tests/conftest.py` — no `DATABASE_URL` or Supabase connection needed.
+The `npm run test:backend` script (Linux, macOS and Windows) sets `PYTHONPATH` before invoking pytest, which is required for `from app.x import y` imports to resolve. The test suite uses an in-memory SQLite database created per-session in `tests/conftest.py` — no `DATABASE_URL` or Supabase connection needed.
 
 ---
 
