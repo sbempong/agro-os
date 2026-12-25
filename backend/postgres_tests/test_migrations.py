@@ -332,7 +332,7 @@ def test_exact_money_and_row_level_security():
                 text("ALTER TABLE workers ALTER COLUMN wage_rate TYPE double precision")
             )
             connection.execute(
-                text("INSERT INTO cooperatives (id, name, currency) VALUES (1, 'C', 'GHS')")
+                text("INSERT INTO cooperatives (id, name, subscription_plan) VALUES (1, 'C', 'starter')")
             )
             connection.execute(
                 text(
