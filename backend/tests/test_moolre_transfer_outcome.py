@@ -46,3 +46,27 @@ def _transfer(monkeypatch, replies):
 def test_transfer_reports_unknown_outcome(monkeypatch, replies, success, unknown):
     result = _transfer(monkeypatch, replies)
     assert (result["success"], result["outcome_unknown"]) == (success, unknown)
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "unavailable"),
+    [
+        (httpx.Response(200, json={"status": 1, "data": {"txstatus": "2"}}), "failed", False),
+        (httpx.Response(200, json={"status": 0, "data": None}), "pending", False),
+        (httpx.Response(502), "pending", True),
+        (httpx.ReadTimeout("slow"), "pending", True),
+    ],
+)
+def test_status_check_says_when_there_was_no_answer(
+    monkeypatch, reply, status, unavailable
+):
+    def handler(_request):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    service = MoolreService()
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(service, "_http_client", lambda: http)
+    result = asyncio.run(service.payment_status("ref"))
+    assert (result["status"], result["unavailable"]) == (status, unavailable)
