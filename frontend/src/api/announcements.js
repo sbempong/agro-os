@@ -1,36 +1,22 @@
-import { API_URL, apiFetch, authHeaders } from './config'
+import { API_URL, authHeaders, fetchJson } from './config'
 
 export async function fetchAnnouncements(cooperativeId) {
-  const res = await apiFetch(`${API_URL}/announcements/?cooperative_id=${cooperativeId}`, {
+  return fetchJson(`${API_URL}/announcements/?cooperative_id=${cooperativeId}`, {
     headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const e = await res.json().catch(() => ({}))
-    throw new Error(e.detail || 'Failed to load announcements')
-  }
-  return res.json()
+  }, 'Failed to load announcements')
 }
 
 export async function createAnnouncement(cooperativeId, payload) {
-  const res = await apiFetch(`${API_URL}/announcements/?cooperative_id=${cooperativeId}`, {
+  return fetchJson(`${API_URL}/announcements/?cooperative_id=${cooperativeId}`, {
     method: 'POST',
     headers: authHeaders(true),
     body: JSON.stringify(payload),
-  })
-  if (!res.ok) {
-    const e = await res.json().catch(() => ({}))
-    throw new Error(e.detail || 'Failed to create announcement')
-  }
-  return res.json()
+  }, 'Failed to create announcement')
 }
 
 export async function deleteAnnouncement(cooperativeId, id) {
-  const res = await apiFetch(`${API_URL}/announcements/${id}?cooperative_id=${cooperativeId}`, {
+  await fetchJson(`${API_URL}/announcements/${id}?cooperative_id=${cooperativeId}`, {
     method: 'DELETE',
     headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const e = await res.json().catch(() => ({}))
-    throw new Error(e.detail || 'Failed to delete announcement')
-  }
+  }, 'Failed to delete announcement')
 }

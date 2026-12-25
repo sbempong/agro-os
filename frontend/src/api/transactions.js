@@ -1,4 +1,4 @@
-import { API_URL, apiFetch, authHeaders, fetchJson } from './config'
+import { API_URL, authHeaders, fetchJson } from './config'
 
 export async function fetchTransactions(cooperativeId = null) {
   const qs = cooperativeId ? `?cooperative_id=${cooperativeId}` : ''
@@ -8,24 +8,14 @@ export async function fetchTransactions(cooperativeId = null) {
 }
 
 export async function reconcileTransaction(transactionId) {
-  const res = await apiFetch(`${API_URL}/transactions/${transactionId}/reconcile`, {
+  return fetchJson(`${API_URL}/transactions/${transactionId}/reconcile`, {
     method: 'POST',
     headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data.detail || 'Failed to reconcile payment')
-  }
-  return res.json()
+  }, 'Failed to reconcile payment')
 }
 
 export async function fetchTransactionReceipt(transactionId) {
-  const res = await apiFetch(`${API_URL}/transactions/${transactionId}/receipt`, {
+  return fetchJson(`${API_URL}/transactions/${transactionId}/receipt`, {
     headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new Error(data.detail || 'Failed to generate receipt')
-  }
-  return res.json()
+  }, 'Failed to generate receipt')
 }

@@ -1,4 +1,4 @@
-import { API_URL, AUTH_FETCH_TIMEOUT_MS, authHeaders, formatTransportError, fetchJson } from './config'
+import { API_URL, ApiError, AUTH_FETCH_TIMEOUT_MS, authHeaders, createFetchSignal, fetchJson, formatTransportError, isTransportFailure, parseResponseError } from './config'
 
 export const TOKEN_KEY = 'agro_os_token'
 export const REFRESH_KEY = 'agro_os_refresh'
@@ -52,14 +52,18 @@ export async function acceptInvite(inviteToken, password) {
   })
 }
 
-export async function changePassword(accessToken, newPassword) {
-  await fetchJson(`${API_URL}/auth/change-password`, {
+/**
+ * Returns new session tokens; the ones in use stop working. `currentPassword`
+ * is required unless this is the forced first change.
+ */
+export async function changePassword(accessToken, newPassword, currentPassword = null) {
+  return fetchJson(`${API_URL}/auth/change-password`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify({ new_password: newPassword }),
+    body: JSON.stringify({ new_password: newPassword, current_password: currentPassword }),
   })
 }
 
@@ -76,10 +80,7 @@ async function authFetch(path, body, { retries = 2 } = {}) {
         body: JSON.stringify(body),
       })
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.detail || `Request failed (${response.status})`)
-      }
+      if (!response.ok) throw await parseResponseError(response, `Request failed (${response.status})`)
 
       return response.json()
     } catch (err) {
@@ -90,7 +91,7 @@ async function authFetch(path, body, { retries = 2 } = {}) {
       clearTimeout(timeoutId)
     }
   }
-  throw new Error(formatTransportError(lastError))
+  throw isTransportFailure(lastError) ? new Error(formatTransportError(lastError)) : lastError
 }
 
 export async function signupAdmin({
@@ -215,10 +216,7 @@ export async function register(email, password, cooperativeId = null) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, cooperative_id: cooperativeId }),
   })
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}))
-    throw new Error(errorData.detail || 'Registration failed')
-  }
+  if (!response.ok) throw await parseResponseError(response, 'Registration failed')
   return response.json()
 }
 
@@ -261,29 +259,51 @@ export function storeAuthSession(payload) {
 
 let refreshInFlight = null
 
-/**
- * Exchange the stored refresh token for a new access token (and a rotated
- * refresh token). Concurrent callers share one request. Uses raw `fetch` so
- * a 401 here cannot recurse through the dashboard 401 handler.
- */
-export async function refreshAccessToken() {
-  if (refreshInFlight) return refreshInFlight
-  refreshInFlight = (async () => {
-    const refreshToken = getRefreshToken()
-    if (!refreshToken) throw new Error('No refresh token')
+async function exchangeRefreshToken(tokenBeforeWaiting) {
+  const refreshToken = getRefreshToken()
+  if (!refreshToken) throw new ApiError('No refresh token', 401)
+  // Another tab refreshed while this one waited for the lock.
+  if (refreshToken !== tokenBeforeWaiting) return getAuthToken()
+
+  const { signal, clear } = createFetchSignal()
+  try {
     const response = await fetch(`${API_URL}/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
+      signal,
     })
-    if (!response.ok) {
-      storeRefreshToken(null)
-      throw new Error('Refresh failed')
+    if (response.ok) {
+      const data = await response.json()
+      storeAuthSession(data)
+      return data.access_token
     }
-    const data = await response.json()
-    storeAuthSession(data)
-    return data.access_token
-  })().finally(() => {
+    if (response.status === 401 || response.status === 403) {
+      // Without the lock another tab may have won the race; its tokens are good.
+      const stored = getRefreshToken()
+      if (stored && stored !== refreshToken) return getAuthToken()
+      storeRefreshToken(null)
+    }
+    throw await parseResponseError(response, 'Could not renew your session')
+  } finally {
+    clear()
+  }
+}
+
+/**
+ * Exchange the stored refresh token for a new access token (and a rotated
+ * refresh token). Refresh tokens are single-use, so callers in this tab share
+ * one request and tabs take turns through a Web Lock. Uses raw `fetch` so a
+ * 401 here cannot recurse through the dashboard 401 handler.
+ *
+ * Rejects with an ApiError of status 401/403 when the session is over; any
+ * other failure is temporary and leaves the stored tokens in place.
+ */
+export async function refreshAccessToken() {
+  if (refreshInFlight) return refreshInFlight
+  const exchange = exchangeRefreshToken.bind(null, getRefreshToken())
+  const locks = globalThis.navigator?.locks
+  refreshInFlight = Promise.resolve(locks ? locks.request('agro-os-refresh', exchange) : exchange()).finally(() => {
     refreshInFlight = null
   })
   return refreshInFlight
