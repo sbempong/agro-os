@@ -99,3 +99,26 @@ it('shows the pay unit and warns about blank hours before approval', async () =>
   expect(confirm.mock.calls[0][0]).toContain('attendance warnings')
   expect(approvePayroll).not.toHaveBeenCalled()
 })
+
+it('shows why the history could not be loaded, with a retry', async () => {
+  fetchPayrollHistory.mockRejectedValue(new Error('Payroll service down'))
+  await openHistory()
+  expect((await screen.findByRole('alert')).textContent).toContain('Payroll service down')
+  expect(screen.queryByText('No payroll history yet')).toBeNull()
+
+  fetchPayrollHistory.mockResolvedValue([historyRow('paid')])
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText('paid')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('keeps the history on screen but warns when a refresh fails', async () => {
+  fetchPayrollHistory.mockResolvedValue([historyRow('processing')])
+  vi.stubGlobal('alert', vi.fn())
+  await openHistory()
+  const check = await screen.findByRole('button', { name: 'Check status' })
+  fetchPayrollHistory.mockRejectedValue(new Error('offline'))
+  fireEvent.click(check)
+  expect((await screen.findByRole('alert')).textContent).toContain('may be out of date')
+  expect(screen.getByRole('button', { name: 'Check status' })).toBeTruthy()
+})

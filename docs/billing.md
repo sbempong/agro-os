@@ -128,6 +128,7 @@ Growth `plus_100` cooperative is enforced at Starter's 10 members.
 | Announcement and task SMS | SMS quota; the announcement or task is saved without SMS when it is too small. Announcements report this in `sms_message`, and a `skipped_no_quota` log row is kept |
 | Payment, loan, settlement and wage SMS | never blocked and not counted |
 | Changes under `/intakes`, `/aggregation-batches`, `/buyers`, `/sales`, `/settlements` | `require_feature_to_write("commerce")`, except disbursing, retrying and reconciling a settlement |
+| Recording a meeting (`POST /meetings/attendance`) | `require_feature_to_write("members")`: every cooperative plan, but not Solo |
 | Changes under `/workers`, `/tasks`, `/attendance`, `/production/farm` | `require_feature_to_write` with `workers`, `tasks`, `attendance`, `farm_production`; deactivating a worker always works |
 | `/loans/*` (router-level) | `require_feature("loans")` — AgroCredit is Growth+ |
 | `/api/farmers`, `/api/agro-ai/*` (router-level) | `require_feature("scores")` |

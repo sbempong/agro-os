@@ -1,4 +1,4 @@
-import { API_URL, apiFetch, authHeaders, fetchJson } from './config'
+import { API_URL, apiFetch, authHeaders, fetchJson, parseResponseError } from './config'
 
 /**
  * Create a farmer identity or attach an existing identity to a cooperative.
@@ -36,7 +36,8 @@ export async function fetchFarmerTrustScore(farmerId) {
   const res = await apiFetch(`${API_URL}/farmers/${farmerId}/trust-score`, {
     headers: authHeaders(),
   })
-  if (!res.ok) return null
+  if (res.status === 404) return null
+  if (!res.ok) throw await parseResponseError(res, 'Failed to load trust score')
   return res.json()
 }
 
@@ -44,12 +45,10 @@ export async function fetchFarmerTrustScore(farmerId) {
  * Trigger a server-side trust score recalculation for a farmer.
  */
 export async function recalculateTrustScore(farmerId) {
-  const res = await apiFetch(`${API_URL}/farmers/${farmerId}/recalculate-trust-score`, {
+  return fetchJson(`${API_URL}/farmers/${farmerId}/recalculate-trust-score`, {
     method: 'POST',
     headers: authHeaders(),
-  })
-  if (!res.ok) return null
-  return res.json()
+  }, 'Failed to recalculate trust score')
 }
 
 /** One page of meeting attendance across all members, newest first: `{ items, total }`. */

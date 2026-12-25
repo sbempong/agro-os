@@ -3,6 +3,7 @@ import { CheckCircle, XCircle, Clock, AlertTriangle } from 'lucide-react'
 import { fetchPayrollSummary, approvePayroll, disbursePayroll, reconcilePayroll, resolvePayout, retryPayroll, fetchPayrollHistory } from '../../api/payroll'
 import { formatWageRate } from '../../utils/pay'
 import UpgradePrompt from './UpgradePrompt'
+import { LoadError } from './DashboardNotices'
 import DashboardTableToolbar from './DashboardTableToolbar'
 import DashboardPagination from './DashboardPagination'
 
@@ -38,7 +39,8 @@ export default function Payroll({ cooperativeId }) {
   const [periodEnd, setPeriodEnd] = useState(getTodayString)
 
   const [summary, setSummary] = useState(null)
-  const [history, setHistory] = useState([])
+  const [history, setHistory] = useState(null)
+  const [historyError, setHistoryError] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [approving, setApproving] = useState(false)
@@ -62,9 +64,10 @@ export default function Payroll({ cooperativeId }) {
 
   const loadHistory = useCallback(() => {
     if (!cooperativeId) return
+    setHistoryError(null)
     fetchPayrollHistory(cooperativeId)
       .then(setHistory)
-      .catch(() => {})
+      .catch(setHistoryError)
   }, [cooperativeId])
 
   useEffect(() => { loadSummary() }, [loadSummary])
@@ -227,7 +230,15 @@ export default function Payroll({ cooperativeId }) {
 
       {tab === 'history' && (
         <>
-          <table className="data-table">
+          {historyError && (
+            <LoadError
+              title={history ? 'Payroll history could not be refreshed. These statuses may be out of date.' : 'Payroll history could not be loaded.'}
+              errors={[historyError]}
+              onRetry={loadHistory}
+            />
+          )}
+          {!history && !historyError && <div className="skeleton-box" style={{ height: 300 }} />}
+          {history && <table className="data-table">
             <thead>
               <tr>
                 <th>Period</th>
@@ -311,7 +322,7 @@ export default function Payroll({ cooperativeId }) {
                 <tr><td colSpan={6} className="empty-state">No payroll history yet</td></tr>
               )}
             </tbody>
-          </table>
+          </table>}
         </>
       )}
     </div>

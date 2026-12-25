@@ -65,9 +65,7 @@ function ScoreDetail({ farmer, onScoreChanged }) {
     setRecalculating(true)
     setError(null)
     try {
-      const updated = await recalculateTrustScore(farmer.id)
-      if (!updated) throw new Error('The server refused the request.')
-      setBreakdown(updated)
+      setBreakdown(await recalculateTrustScore(farmer.id))
       onScoreChanged?.()
     } catch (err) {
       setError(`The score could not be recalculated. ${formatTransportError(err)}`)

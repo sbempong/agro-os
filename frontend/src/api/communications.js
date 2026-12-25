@@ -1,20 +1,13 @@
-import { API_URL, apiFetch, authHeaders, fetchJson } from './config'
+import { API_URL, authHeaders, fetchJson } from './config'
 
 /**
  * Fetch sent SMS logs, optionally scoped to a cooperative.
  */
 export async function fetchSMSLogs(cooperativeId = null) {
   const qs = cooperativeId ? `?cooperative_id=${cooperativeId}&limit=50` : '?limit=50'
-  try {
-    const res = await apiFetch(`${API_URL}/communications/logs${qs}`, {
-      headers: authHeaders(),
-    })
-    if (!res.ok) throw new Error('Communications API unavailable')
-    return await res.json()
-  } catch (error) {
-    console.error('Failed to fetch SMS logs:', error)
-    return []
-  }
+  return fetchJson(`${API_URL}/communications/logs${qs}`, {
+    headers: authHeaders(),
+  }, 'Failed to load broadcast history')
 }
 
 /**
