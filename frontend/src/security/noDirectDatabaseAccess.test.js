@@ -8,10 +8,12 @@
  * If a legitimate need arises, update the decision record first.
  */
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs'
-import { join, resolve, relative } from 'node:path'
+import { dirname, join, resolve, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const FRONTEND_ROOT = resolve(__dirname, '..', '..')
+const THIS_FILE = fileURLToPath(import.meta.url)
+const FRONTEND_ROOT = resolve(dirname(THIS_FILE), '..', '..')
 const SRC_ROOT = join(FRONTEND_ROOT, 'src')
 
 const FORBIDDEN_SOURCE_PATTERNS = [
@@ -48,7 +50,7 @@ function walk(dir, out = []) {
 }
 
 function isThisGuard(file) {
-  return resolve(file) === resolve(__filename)
+  return resolve(file) === resolve(THIS_FILE)
 }
 
 describe('API-only tenancy: the client never holds database access', () => {
