@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -69,17 +72,76 @@ def _v1_production_scale(farmer: Farmer) -> float:
     return acreage or animal_scale or 2.5
 
 
+@dataclass
+class FarmerRecords:
+    """The operational rows one member's feature vector is built from."""
+
+    dues: Sequence = field(default_factory=list)
+    productions: Sequence = field(default_factory=list)
+    attendance: Sequence = field(default_factory=list)
+    loans: Sequence = field(default_factory=list)
+
+
+# Only the columns the features read, so a whole cooperative's history can be
+# loaded at once without building an ORM object per row.
+_RECORD_COLUMNS = {
+    "dues": (
+        Transaction,
+        (Transaction.status, Transaction.amount, Transaction.created_at),
+    ),
+    "productions": (
+        Production,
+        (
+            Production.production_date,
+            Production.harvest_date,
+            Production.expected_quantity,
+            Production.expected_kg,
+            Production.quantity,
+            Production.quantity_kg,
+        ),
+    ),
+    "attendance": (CooperativeAttendance, (CooperativeAttendance.attended,)),
+    "loans": (Loan, (Loan.status, Loan.amount)),
+}
+
+
+def _records_by_farmer(db: Session, *criteria) -> dict[int, FarmerRecords]:
+    """Load records for every member matching ``criteria``: one query per table."""
+    records: dict[int, FarmerRecords] = defaultdict(FarmerRecords)
+    for name, (model, columns) in _RECORD_COLUMNS.items():
+        query = (
+            db.query(model.farmer_id, *columns)
+            .join(Farmer, model.farmer_id == Farmer.id)
+            .filter(*criteria)
+        )
+        if model is Transaction:
+            query = query.filter(
+                Transaction.transaction_type == TransactionType.dues
+            )
+        for row in query.order_by(model.id):
+            getattr(records[row.farmer_id], name).append(row)
+    return records
+
+
+def load_cooperative_records(
+    db: Session, cooperative_id: int
+) -> dict[int, FarmerRecords]:
+    """Records for a whole cooperative, keyed by membership id."""
+    return _records_by_farmer(db, Farmer.cooperative_id == cooperative_id)
+
+
+def load_farmer_records(farmer: Farmer, db: Session) -> FarmerRecords:
+    return _records_by_farmer(db, Farmer.id == farmer.id)[farmer.id]
+
+
 def extract_features_from_farmer(farmer: Farmer, db: Session) -> dict[str, float]:
     """Build the exact v1 feature vector from unified operational records."""
+    return features_from_records(farmer, load_farmer_records(farmer, db))
 
-    dues = (
-        db.query(Transaction)
-        .filter(
-            Transaction.farmer_id == farmer.id,
-            Transaction.transaction_type == TransactionType.dues,
-        )
-        .all()
-    )
+
+def features_from_records(farmer: Farmer, records: FarmerRecords) -> dict[str, float]:
+    """Build the exact v1 feature vector from already loaded records."""
+    dues = records.dues
     completed_dues = [tx for tx in dues if tx.status == TransactionStatus.completed]
     dues_payment_rate = _ratio(len(completed_dues), len(dues) if dues else 1)
 
@@ -91,7 +153,7 @@ def extract_features_from_farmer(farmer: Farmer, db: Session) -> dict[str, float
     )
     on_time_payment_rate = _ratio(on_time, max(len(completed_dues), 1))
 
-    productions = db.query(Production).filter(Production.farmer_id == farmer.id).all()
+    productions = records.productions
     if productions:
         completed = [
             record
@@ -114,17 +176,13 @@ def extract_features_from_farmer(farmer: Farmer, db: Session) -> dict[str, float
     else:
         yield_performance = 0.55
 
-    attendance_rows = (
-        db.query(CooperativeAttendance)
-        .filter(CooperativeAttendance.farmer_id == farmer.id)
-        .all()
-    )
+    attendance_rows = records.attendance
     attendance_rate = _ratio(
         sum(1 for row in attendance_rows if row.attended),
         len(attendance_rows) if attendance_rows else 1,
     )
 
-    loans = db.query(Loan).filter(Loan.farmer_id == farmer.id).all()
+    loans = records.loans
     prior_loans_repaid = sum(1 for loan in loans if loan.status == LoanStatus.repaid)
     disbursed_total = sum(loan.amount for loan in loans if loan.status == LoanStatus.disbursed)
     completed_total = sum(tx.amount for tx in completed_dues)

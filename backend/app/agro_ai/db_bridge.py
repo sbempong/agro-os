@@ -4,36 +4,28 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from app.agro_ai.farmer_features import extract_features_from_farmer
+from app.agro_ai.farmer_features import (
+    FarmerRecords,
+    features_from_records,
+    load_cooperative_records,
+    load_farmer_records,
+)
 from app.agro_ai.model import AgroAiCreditModel
 from app.agro_ai.synthetic_data import DEMO_FARMERS
 from app.models.models import (
     CooperativeMembership as Farmer,
 )
-from app.models.models import (
-    Transaction,
-    TransactionStatus,
-    TransactionType,
-)
+from app.models.models import TransactionStatus
 
 
 def format_member_code(farmer_id: int) -> str:
     return f"GH-{farmer_id:04d}"
 
 
-def _dues_status(farmer: Farmer, db: Session) -> str:
-    pending = (
-        db.query(Transaction)
-        .filter(
-            Transaction.farmer_id == farmer.id,
-            Transaction.transaction_type == TransactionType.dues,
-            Transaction.status == TransactionStatus.pending,
-        )
-        .count()
-    )
-    if pending:
+def _dues_status(records: FarmerRecords) -> str:
+    if any(tx.status == TransactionStatus.pending for tx in records.dues):
         return "Pending"
     return "Paid"
 
@@ -52,8 +44,10 @@ def _production_label(farmer: Farmer) -> str:
     return crop or animal or "Mixed production"
 
 
-def farmer_to_assessment_input(farmer: Farmer, db: Session) -> dict[str, Any]:
-    features = extract_features_from_farmer(farmer, db)
+def farmer_to_assessment_input(
+    farmer: Farmer, records: FarmerRecords
+) -> dict[str, Any]:
+    features = features_from_records(farmer, records)
     return {
         "farmer_id": format_member_code(farmer.id),
         "db_id": farmer.id,
@@ -63,7 +57,7 @@ def farmer_to_assessment_input(farmer: Farmer, db: Session) -> dict[str, Any]:
         # `crop` is retained because the v1 assessment response contract is
         # consumed by the current dashboard; its value now describes any focus.
         "crop": _production_label(farmer),
-        "dues_status": _dues_status(farmer, db),
+        "dues_status": _dues_status(records),
         "requested_credit_amount": 3500,
         "previous_score": int(round(farmer.trust_score or 0)),
         "features": features,
@@ -78,11 +72,18 @@ def list_assessments_from_db(
 ) -> list[dict[str, Any]]:
     farmers = (
         db.query(Farmer)
+        .options(joinedload(Farmer.farmer))
         .filter(Farmer.cooperative_id == cooperative_id)
         .order_by(Farmer.id)
         .all()
     )
-    return [model.assess_farmer(farmer_to_assessment_input(farmer, db)) for farmer in farmers]
+    records = load_cooperative_records(db, cooperative_id)
+    return [
+        model.assess_farmer(
+            farmer_to_assessment_input(farmer, records.get(farmer.id, FarmerRecords()))
+        )
+        for farmer in farmers
+    ]
 
 
 def get_assessment_from_db(
@@ -113,7 +114,9 @@ def get_assessment_from_db(
         )
 
     if farmer:
-        return model.assess_farmer(farmer_to_assessment_input(farmer, db))
+        return model.assess_farmer(
+            farmer_to_assessment_input(farmer, load_farmer_records(farmer, db))
+        )
 
     if allow_demo:
         for demo_farmer in DEMO_FARMERS:
