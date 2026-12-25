@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle, XCircle, Clock, AlertTriangle } from 'lucide-react'
-import { fetchPayrollSummary, approvePayroll, disbursePayroll, fetchPayrollHistory } from '../../api/payroll'
+import { fetchPayrollSummary, approvePayroll, disbursePayroll, reconcilePayroll, fetchPayrollHistory } from '../../api/payroll'
 import UpgradePrompt from './UpgradePrompt'
 import DashboardTableToolbar from './DashboardTableToolbar'
 import DashboardPagination from './DashboardPagination'
@@ -19,8 +19,16 @@ function getMonthStart() {
 const STATUS_BADGE = {
   pending:  { className: 'badge badge-pending', icon: Clock },
   approved: { className: 'badge badge-approved', icon: AlertTriangle },
+  processing: { className: 'badge badge-pending', icon: Clock },
   paid:     { className: 'badge badge-paid', icon: CheckCircle },
   failed:   { className: 'badge badge-failed', icon: XCircle },
+}
+
+function payoutCounts(results) {
+  const count = status => results.filter(r => r.status === status).length
+  const waiting = count('processing')
+  return `${count('paid')} paid, ${count('failed')} failed`
+    + (waiting ? `, ${waiting} awaiting confirmation` : '')
 }
 
 export default function Payroll({ cooperativeId }) {
@@ -34,6 +42,7 @@ export default function Payroll({ cooperativeId }) {
   const [error, setError] = useState(null)
   const [approving, setApproving] = useState(false)
   const [disbursing, setDisbursing] = useState(false)
+  const [checking, setChecking] = useState(false)
 
   const [expandedPeriod, setExpandedPeriod] = useState(null)
   const [page, setPage] = useState(0)
@@ -77,12 +86,23 @@ export default function Payroll({ cooperativeId }) {
     setDisbursing(true)
     try {
       const results = await disbursePayroll(cooperativeId, ps, pe)
-      const paid = results.filter(r => r.status === 'paid').length
-      const failed = results.filter(r => r.status === 'failed').length
-      alert(`Disbursement complete: ${paid} paid, ${failed} failed`)
-      loadHistory()
+      alert(`Disbursement complete: ${payoutCounts(results)}`)
     } catch (e) { alert(e.message) }
-    finally { setDisbursing(false) }
+    finally {
+      setDisbursing(false)
+      loadHistory()
+    }
+  }
+
+  async function handleCheckStatus(ps, pe) {
+    setChecking(true)
+    try {
+      alert(`Status checked: ${payoutCounts(await reconcilePayroll(cooperativeId, ps, pe))}`)
+    } catch (e) { alert(e.message) }
+    finally {
+      setChecking(false)
+      loadHistory()
+    }
   }
 
   return (
@@ -202,6 +222,13 @@ export default function Payroll({ cooperativeId }) {
                             onClick={() => handleDisburse(period.period_start, period.period_end)}
                             disabled={disbursing}>
                             {disbursing ? '…' : 'Disburse'}
+                          </button>
+                        )}
+                        {period.status === 'processing' && (
+                          <button className="btn btn-sm" style={{ marginLeft: 4 }}
+                            onClick={() => handleCheckStatus(period.period_start, period.period_end)}
+                            disabled={checking}>
+                            {checking ? '…' : 'Check status'}
                           </button>
                         )}
                       </td>

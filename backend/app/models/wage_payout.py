@@ -21,6 +21,7 @@ from app.database.db import Base
 class PayoutStatus(str, enum.Enum):
     pending = "pending"
     approved = "approved"
+    processing = "processing"  # transfer sent, result not confirmed yet
     paid = "paid"
     failed = "failed"
 

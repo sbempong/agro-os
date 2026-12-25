@@ -1,5 +1,4 @@
-import logging
-from datetime import date, datetime
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
@@ -7,9 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.database.db import get_db
 from app.models.models import Cooperative, User
-from app.models.wage_payout import PayoutStatus, WagePayout
-from app.models.worker import Worker
-from app.models.worker_attendance import WorkerAttendance
+from app.models.wage_payout import WagePayout
 from app.schemas.wage_payout import (
     PayrollHistoryResponse,
     PayrollPeriod,
@@ -17,17 +14,15 @@ from app.schemas.wage_payout import (
     PayrollSummaryResponse,
     WagePayoutResponse,
 )
+from app.services import entitlements, payroll_service
 from app.services.auth_service import (
     enforce_cooperative_scope,
     get_current_user,
     require_roles,
 )
-from app.services import entitlements
-from app.services.communications_service import CommunicationsService
 from app.services.organization_guards import require_solo_farm
 
 router = APIRouter(prefix="/payroll", tags=["payroll"])
-logger = logging.getLogger(__name__)
 
 
 def _require_payroll(db: Session, coop: Cooperative) -> Cooperative:
@@ -45,31 +40,15 @@ def payroll_summary(
     current_user: User | None = Depends(get_current_user),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    coop = _require_payroll(
+    _require_payroll(
         db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
     )
 
-    rows = (
-        db.query(
-            WorkerAttendance.worker_id,
-            Worker.name,
-            Worker.phone,
-            Worker.wage_rate,
-            func.coalesce(func.sum(WorkerAttendance.hours_worked), 0).label("total_hours"),
-            func.count(WorkerAttendance.id).label("total_shifts"),
-        )
-        .join(
-            Worker,
-            (WorkerAttendance.worker_id == Worker.id)
-            & (WorkerAttendance.cooperative_id == Worker.cooperative_id),
-        )
-        .filter(
-            WorkerAttendance.cooperative_id == cooperative_id,
-            WorkerAttendance.date >= period_start,
-            WorkerAttendance.date <= period_end,
-        )
-        .group_by(WorkerAttendance.worker_id, Worker.name, Worker.phone, Worker.wage_rate)
-        .all()
+    rows = payroll_service.period_totals(
+        db,
+        cooperative_id=cooperative_id,
+        period_start=period_start,
+        period_end=period_end,
     )
 
     items = []
@@ -106,68 +85,20 @@ def approve_payroll(
     current_user: User | None = Depends(require_roles("admin", "farm_owner", "farm_manager")),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    coop = _require_payroll(
+    _require_payroll(
         db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
     )
 
-    existing = (
-        db.query(WagePayout)
-        .filter(
-            WagePayout.cooperative_id == cooperative_id,
-            WagePayout.period_start == data.period_start,
-            WagePayout.period_end == data.period_end,
-        )
-        .first()
-    )
-    if existing:
-        raise HTTPException(status_code=409, detail="Payroll already approved for this period")
-
-    rows = (
-        db.query(
-            WorkerAttendance.worker_id,
-            Worker.name,
-            Worker.phone,
-            Worker.wage_rate,
-            func.coalesce(func.sum(WorkerAttendance.hours_worked), 0).label("total_hours"),
-            func.count(WorkerAttendance.id).label("total_shifts"),
-        )
-        .join(
-            Worker,
-            (WorkerAttendance.worker_id == Worker.id)
-            & (WorkerAttendance.cooperative_id == Worker.cooperative_id),
-        )
-        .filter(
-            WorkerAttendance.cooperative_id == cooperative_id,
-            WorkerAttendance.date >= data.period_start,
-            WorkerAttendance.date <= data.period_end,
-        )
-        .group_by(WorkerAttendance.worker_id, Worker.name, Worker.phone, Worker.wage_rate)
-        .all()
-    )
-
-    payouts = []
-    for r in rows:
-        gross = round(float(r.total_hours) * float(r.wage_rate), 2)
-        payout = WagePayout(
+    try:
+        return payroll_service.approve_period(
+            db,
             cooperative_id=cooperative_id,
-            worker_id=r.worker_id,
             period_start=data.period_start,
             period_end=data.period_end,
-            total_hours=float(r.total_hours),
-            total_shifts=r.total_shifts,
-            wage_rate=float(r.wage_rate),
-            gross_amount=gross,
-            status=PayoutStatus.approved,
             approved_by=current_user.id if current_user else None,
-            approved_at=datetime.utcnow(),
         )
-        db.add(payout)
-        payouts.append(payout)
-
-    db.commit()
-    for p in payouts:
-        db.refresh(p)
-    return payouts
+    except payroll_service.PayrollPeriodConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/disburse", response_model=list[WagePayoutResponse])
@@ -178,134 +109,39 @@ async def disburse_payroll(
     current_user: User | None = Depends(require_roles("admin", "farm_owner")),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    coop = _require_payroll(
+    _require_payroll(
         db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
     )
 
-    payout_ids = [
-        payout_id
-        for (payout_id,) in (
-            db.query(WagePayout.id)
-            .filter(
-                WagePayout.cooperative_id == cooperative_id,
-                WagePayout.period_start == data.period_start,
-                WagePayout.period_end == data.period_end,
-                WagePayout.status == PayoutStatus.approved,
-            )
-            .all()
-        )
-    ]
-
-    if not payout_ids:
+    results = await payroll_service.disburse_period(
+        db,
+        cooperative_id=cooperative_id,
+        period_start=data.period_start,
+        period_end=data.period_end,
+    )
+    if not results:
         raise HTTPException(status_code=404, detail="No approved payouts found for this period")
-
-    from app.services.providers.factory import get_payment_provider
-
-    moolre = get_payment_provider()
-    results = []
-    paid_notifications: list[tuple[float, date, date, str]] = []
-
-    for payout_id in payout_ids:
-        payout = (
-            db.query(WagePayout)
-            .filter(
-                WagePayout.id == payout_id,
-                WagePayout.cooperative_id == cooperative_id,
-                WagePayout.status == PayoutStatus.approved,
-            )
-            .with_for_update()
-            .first()
-        )
-        if not payout:
-            # Another request already moved this payout out of approved.
-            finalized = db.query(WagePayout).filter(WagePayout.id == payout_id).first()
-            if finalized:
-                results.append(finalized)
-            continue
-
-        worker = (
-            db.query(Worker)
-            .filter(
-                Worker.id == payout.worker_id,
-                Worker.cooperative_id == cooperative_id,
-            )
-            .first()
-        )
-        if not worker:
-            payout.status = PayoutStatus.failed
-            payout.failure_reason = "Worker not found"
-            db.commit()
-            db.refresh(payout)
-            results.append(payout)
-            continue
-
-        external_ref = payout.provider_payment_ref or f"wage-payout-{payout.id}"
-        payout.provider_payment_ref = external_ref
-        amount = payout.gross_amount
-        period_start = payout.period_start
-        period_end = payout.period_end
-        worker_phone = worker.phone
-        db.commit()
-
-        try:
-            transfer = await moolre.initiate_transfer(
-                receiver_phone=worker_phone,
-                amount=amount,
-                reference=f"Wage payout #{payout_id}",
-                external_ref=external_ref,
-            )
-            payout = (
-                db.query(WagePayout)
-                .filter(WagePayout.id == payout_id)
-                .with_for_update()
-                .one()
-            )
-            if transfer.get("success"):
-                payout.status = PayoutStatus.paid
-                payout.paid_at = datetime.utcnow()
-                payout.provider_payment_ref = (
-                    transfer.get("provider_transfer_ref")
-                    or transfer.get("external_ref")
-                    or external_ref
-                )
-                payout.failure_reason = None
-                if worker_phone:
-                    paid_notifications.append(
-                        (amount, period_start, period_end, worker_phone)
-                    )
-            else:
-                payout.status = PayoutStatus.failed
-                payout.failure_reason = transfer.get("message", "Moolre transfer failed")
-        except Exception as e:
-            logger.exception("Moolre transfer failed for payout %s", payout_id)
-            payout = (
-                db.query(WagePayout)
-                .filter(WagePayout.id == payout_id)
-                .with_for_update()
-                .one()
-            )
-            payout.status = PayoutStatus.failed
-            payout.failure_reason = str(e)
-
-        db.commit()
-        db.refresh(payout)
-        results.append(payout)
-
-    if paid_notifications:
-        comm = CommunicationsService()
-        for amount, period_start, period_end, phone in paid_notifications:
-            await comm.send_single_sms(
-                recipient=phone,
-                message=(
-                    f"Payment of GHS {amount:.2f} for "
-                    f"{period_start} to {period_end} has been sent "
-                    f"to your mobile money wallet."
-                ),
-                db=db,
-                cooperative_id=cooperative_id,
-            )
-
     return results
+
+
+@router.post("/reconcile", response_model=list[WagePayoutResponse])
+async def reconcile_payroll(
+    data: PayrollPeriod,
+    cooperative_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(require_roles("admin", "farm_owner")),
+):
+    """Check payouts still in ``processing`` with the provider. Sends no money."""
+    enforce_cooperative_scope(current_user, cooperative_id)
+    _require_payroll(
+        db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
+    )
+    return await payroll_service.reconcile_period(
+        db,
+        cooperative_id=cooperative_id,
+        period_start=data.period_start,
+        period_end=data.period_end,
+    )
 
 
 @router.get("/history", response_model=list[PayrollHistoryResponse])
