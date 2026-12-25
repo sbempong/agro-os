@@ -31,6 +31,7 @@ from app.models.models import AdminAuditLog, Cooperative, Organization, PendingC
 from app.schemas.auth import Token, UserResponse
 from app.services import entitlements, subscription_lifecycle as lifecycle
 from app.services.auth_service import get_current_user, require_roles, session_response
+from app.services.ussd_codes import assign_ussd_code
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
@@ -267,6 +268,7 @@ def create_organization_cooperative(
     )
     db.add(coop)
     db.flush()
+    assign_ussd_code(db, coop)
     _audit(db, user=user, cooperative_id=coop.id, action="organization.cooperative_created",
            resource_id=str(org.id), details=f"cooperative_id={coop.id} name={coop.name}")
     db.commit()

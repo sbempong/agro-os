@@ -21,6 +21,7 @@ from app.services.auth_service import (
 from app.services import entitlements
 from app.services import subscription_lifecycle as lifecycle
 from app.services.providers.factory import get_payment_provider
+from app.services.ussd_codes import assign_ussd_code
 
 router = APIRouter(prefix="/cooperatives", tags=["cooperatives"])
 
@@ -36,6 +37,7 @@ def create_cooperative(
         raise HTTPException(status_code=403, detail="Create cooperatives through signup")
     db_coop = Cooperative(**cooperative.model_dump())
     db.add(db_coop)
+    assign_ussd_code(db, db_coop)
     db.commit()
     db.refresh(db_coop)
     return db_coop
