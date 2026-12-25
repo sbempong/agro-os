@@ -31,6 +31,17 @@ and receives `403` elsewhere.
 Authenticated reads and writes are constrained to the user's cooperative;
 request body and query-string cooperative IDs cannot override that scope.
 
+New passwords need at least 8 characters and at most 72 bytes (bcrypt's limit).
+Changing a password requires the current one, except for the forced first
+change. A change or reset revokes every refresh token and invalidates access
+tokens already issued, which carry a keyed fingerprint of the password hash.
+
+Replaying a rotated refresh token revokes every session for that user. A replay
+within 30 seconds of the rotation is only refused, because two browser tabs can
+refresh at once; theft replayed inside that window is therefore not detected.
+
+Emails are stored lower-case and matched case-insensitively.
+
 Password reset and staff invitations use 15-minute, single-use tokens. There
 is no email provider yet: tokens are written to the backend log for an
 operator to relay. Delivery through an `EmailProvider` port and a short

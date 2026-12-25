@@ -256,6 +256,7 @@ crop columns.
 | Accept invite | POST | `/auth/accept-invite` |
 | Request password reset | POST | `/auth/password-reset-request` |
 | Confirm password reset | POST | `/auth/password-reset-confirm` |
+| Change password | POST | `/auth/change-password` |
 
 `POST /auth/login` (and signup / refresh / org switch) returns
 `{access_token, refresh_token, token_type, expires_in, user, cooperative_name,
@@ -263,8 +264,15 @@ organization_type, password_change_required}`. Access tokens last 60 minutes
 in production (7 days in development unless `ACCESS_TOKEN_EXPIRE_MINUTES` is
 set; production refuses >24h). The dashboard stores the opaque
 `refresh_token` and exchanges it at `POST /auth/refresh` (rotation: the
-presented token is revoked; replaying it revokes the user's whole family).
+presented token is revoked; replaying it revokes the user's whole family,
+except within 30 seconds of the rotation, when it only returns 401).
 `POST /auth/logout` revokes the presented refresh token.
+
+`POST /auth/change-password` takes `{current_password, new_password}` and
+returns new tokens; `current_password` may be omitted only while
+`password_change_required` is true. A password change or reset invalidates
+access tokens already issued. New passwords must be at least 8 characters and
+at most 72 bytes; violations return 422.
 
 Invite and reset links are delivered through the `EmailProvider` port
 (`EMAIL_PROVIDER=log` writes the link to the backend log and returns it to

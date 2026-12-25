@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta
 
@@ -6,6 +7,7 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2PasswordBearer
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -13,6 +15,10 @@ from app.database.db import get_db
 from app.models.models import StaffRefreshToken, User
 
 ALGORITHM = "HS256"
+# bcrypt only reads the first 72 bytes; newer releases raise on longer input.
+BCRYPT_MAX_BYTES = 72
+# Two tabs refreshing together replay a token that was rotated moments ago.
+REFRESH_REUSE_GRACE = timedelta(seconds=30)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=False)
 optional_bearer = HTTPBearer(auto_error=False)
@@ -28,6 +34,35 @@ def access_token_minutes() -> int:
     return get_settings().effective_access_token_minutes
 
 
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def _users_matching_email(db: Session, email: str):
+    return db.query(User).filter(func.lower(func.trim(User.email)) == normalize_email(email))
+
+
+def email_registered(db: Session, email: str) -> bool:
+    return _users_matching_email(db, email).first() is not None
+
+
+def find_user_by_email(db: Session, email: str) -> User | None:
+    """Case-insensitive lookup that tolerates rows written before emails were
+    normalised. An exact match wins; if only differently-cased duplicates
+    match, return nobody rather than guess which account was meant."""
+    exact = db.query(User).filter(User.email == email).first()
+    if exact is not None:
+        return exact
+    matches = _users_matching_email(db, email).limit(2).all()
+    return matches[0] if len(matches) == 1 else None
+
+
+def _password_fingerprint(user: User) -> str:
+    """Keyed digest of the stored hash: changes whenever the password does."""
+    message = f"password-fingerprint:{user.hashed_password}".encode("utf-8")
+    return hmac.new(_secret_key().encode("utf-8"), message, hashlib.sha256).hexdigest()[:16]
+
+
 def session_claims(user: User) -> dict:
     """Claims embedded in every staff access token; single source of truth so
     login, signup, scope switching and refresh all agree."""
@@ -39,6 +74,7 @@ def session_claims(user: User) -> dict:
         "organization_id": user.organization_id,
         "role": user.role,
         "organization_type": cooperative.organization_type if cooperative else None,
+        "pwd": _password_fingerprint(user),
     }
 
 
@@ -69,12 +105,19 @@ def rotate_refresh_token(db: Session, raw: str) -> tuple[User, str]:
 
     The presented token is revoked whether or not the exchange succeeds so a
     replayed token cannot be used twice. Raises 401 on unknown, expired,
-    revoked or inactive-user tokens.
+    revoked or inactive-user tokens. A replay within ``REFRESH_REUSE_GRACE`` of
+    the rotation is refused but not treated as theft.
     """
     invalid = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
     if not raw:
         raise invalid
-    record = db.query(StaffRefreshToken).filter(StaffRefreshToken.token_hash == _hash_refresh_token(raw)).first()
+    # Lock the row so two simultaneous exchanges cannot both succeed.
+    record = (
+        db.query(StaffRefreshToken)
+        .filter(StaffRefreshToken.token_hash == _hash_refresh_token(raw))
+        .with_for_update()
+        .first()
+    )
     if record is None:
         raise invalid
     now = datetime.utcnow()
@@ -82,7 +125,7 @@ def rotate_refresh_token(db: Session, raw: str) -> tuple[User, str]:
         # Replay of a *rotated* token is treated as theft (the original holder
         # already received a replacement). Logout / password-change revokes
         # without rotating and must not kill a newly issued session.
-        if record.rotated:
+        if record.rotated and now - record.revoked_at > REFRESH_REUSE_GRACE:
             revoke_user_refresh_tokens(db, record.user_id)
             db.commit()
         raise invalid
@@ -135,11 +178,14 @@ def session_response(db: Session, user: User, *, refresh_token: str | None = Non
     return payload
 
 
-def verify_password(plain_password, hashed_password):
-    return bcrypt.checkpw(
-        plain_password.encode("utf-8"),
-        hashed_password.encode("utf-8"),
-    )
+def verify_password(plain_password: str, hashed_password: str | None) -> bool:
+    """Check a password. With no stored hash (unknown user, invite not accepted)
+    the same bcrypt work is done before returning False, so response time does
+    not reveal which emails exist."""
+    # Truncate explicitly: older bcrypt did so silently, and those hashes must keep working.
+    candidate = plain_password.encode("utf-8")[:BCRYPT_MAX_BYTES]
+    matches = bcrypt.checkpw(candidate, (hashed_password or _DUMMY_PASSWORD_HASH).encode("utf-8"))
+    return matches and bool(hashed_password)
 
 
 def get_password_hash(password):
@@ -147,6 +193,9 @@ def get_password_hash(password):
         password.encode("utf-8"),
         bcrypt.gensalt(),
     ).decode("utf-8")
+
+
+_DUMMY_PASSWORD_HASH = get_password_hash(secrets.token_urlsafe(16))
 
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None):
@@ -170,6 +219,32 @@ def decode_access_token(token: str) -> dict:
         ) from exc
 
 
+def _user_from_claims(db: Session, payload: dict) -> User | None:
+    """Resolve the active user an access token was issued to.
+
+    ``user_id`` is preferred because it is unambiguous, but must still agree
+    with ``sub``. Tokens carry a password fingerprint, so changing or resetting
+    the password ends them at once; tokens issued before that claim existed
+    have none and simply run until they expire.
+    """
+    email = payload.get("sub")
+    if not email:
+        return None
+    user_id = payload.get("user_id")
+    if user_id is not None:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user is not None and normalize_email(user.email) != normalize_email(email):
+            return None
+    else:
+        user = find_user_by_email(db, email)
+    if user is None or not user.is_active:
+        return None
+    fingerprint = payload.get("pwd")
+    if fingerprint is not None and not hmac.compare_digest(str(fingerprint), _password_fingerprint(user)):
+        return None
+    return user
+
+
 def _authenticated_user(token: str | None, db: Session) -> User | None:
     settings = get_settings()
     if not settings.auth_enabled:
@@ -183,13 +258,10 @@ def _authenticated_user(token: str | None, db: Session) -> User | None:
         raise credentials_exception
     try:
         payload = decode_access_token(token)
-        email: str = payload.get("sub")
-        if email is None:
-            raise credentials_exception
     except HTTPException:
         raise credentials_exception
-    user = db.query(User).filter(User.email == email).first()
-    if user is None or not user.is_active:
+    user = _user_from_claims(db, payload)
+    if user is None:
         raise credentials_exception
     return user
 
@@ -225,17 +297,10 @@ def get_optional_user(
     if credentials is None:
         return None
     try:
-        payload = jwt.decode(credentials.credentials, _secret_key(), algorithms=[ALGORITHM])
-        email = payload.get("sub")
-        if not email:
-            return None
-        return (
-            db.query(User)
-            .filter(User.email == email, User.is_active.is_(True))
-            .first()
-        )
-    except jwt.PyJWTError:
+        payload = decode_access_token(credentials.credentials)
+    except HTTPException:
         return None
+    return _user_from_claims(db, payload)
 
 
 def require_authenticated_user(
