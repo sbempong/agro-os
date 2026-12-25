@@ -383,22 +383,39 @@ class MoolreService:
     # ------------------------------------------------------------------
 
     async def _post(self, path: str, payload: dict, headers: dict | None = None) -> dict:
+        """POST with retries.
+
+        A failed result carries ``outcome_unknown`` when any attempt may have
+        been carried out without us seeing the answer (timeout, dropped
+        connection, 5xx). Transfers must not treat that as "not sent".
+        """
         h = headers or self._base_headers
         client = self._http_client()
+        unknown = False
         for attempt in range(3):
             try:
                 resp = await client.post(f"{self.base_url}{path}", json=payload, headers=h)
                 resp.raise_for_status()
-                return resp.json()
+                body = resp.json()
+                if unknown and isinstance(body, dict):
+                    body["outcome_unknown"] = True
+                return body
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code >= 500 and attempt < 2:
+                server_error = exc.response.status_code >= 500
+                unknown = unknown or server_error
+                if server_error and attempt < 2:
                     continue
-                return self._http_error_payload(exc)
+                error = self._http_error_payload(exc)
+                return {**error, "outcome_unknown": True} if unknown else error
             except httpx.RequestError as exc:
+                # No connection means the request never left.
+                if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    unknown = True
                 if attempt < 2:
                     continue
-                return {"success": False, "error": str(exc)}
-        return {"success": False, "error": "max retries exceeded"}
+                error = {"success": False, "error": str(exc)}
+                return {**error, "outcome_unknown": True} if unknown else error
+        return {"success": False, "error": "max retries exceeded", "outcome_unknown": unknown}
 
     async def _get(self, path: str, params: dict | None = None, headers: dict | None = None) -> dict:
         h = headers or self._base_headers
@@ -590,6 +607,7 @@ class MoolreService:
             "provider_transfer_ref": tx_data.get("transactionid") or ext_ref,
             "external_ref": ext_ref,
             "message": message,
+            "outcome_unknown": not success and bool(raw.get("outcome_unknown")),
             "raw": raw,
         }
 
