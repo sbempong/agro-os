@@ -3,7 +3,7 @@ import os
 from functools import lru_cache
 from typing import ClassVar
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 _DEFAULT_SECRET_KEY = "your-secret-key-change-in-production"
@@ -92,6 +92,11 @@ class Settings(BaseSettings):
     # Cooperative defaults
     default_currency: str = "GHS"
     default_sms_sender_id: str = "AgroOS"
+
+    # Loan controls. Both are off by default so a cooperative run by one person
+    # keeps working.
+    max_loan_amount: float = Field(default=0, ge=0)  # 0 = no limit
+    require_separate_loan_disburser: bool = False
 
     # Agro-AI
     agro_ai_model_path: str = "backend/model_artifacts/agro-ai-rf-v1.joblib"

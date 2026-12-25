@@ -55,6 +55,8 @@ Copy from `backend/.env.example` before running locally or deploying.
 | `RATE_LIMIT_WEBHOOK_PER_MINUTE` | Per-client Moolre/USSDK callbacks | `120` |
 | `RATE_LIMIT_SMS_PER_MINUTE` | Per-client SMS send requests | `5` |
 | `RATE_LIMIT_DUES_PER_MINUTE` | Per-client dues collection requests | `10` |
+| `MAX_LOAN_AMOUNT` | Largest loan in GHS, for requests and approvals. `0` = no limit | `0` |
+| `REQUIRE_SEPARATE_LOAN_DISBURSER` | Stop the person who approved a loan from disbursing it | `false` |
 
 > ⚠️ Never commit `.env` to the repository. It is in `.gitignore`.
 > Use Render's environment variable dashboard for production secrets.
