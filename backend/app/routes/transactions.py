@@ -13,8 +13,6 @@ from app.dependencies.cooperative_scope import CooperativeScope, require_coopera
 from app.models.models import (
     AdminAuditLog,
     Cooperative,
-    Loan,
-    LoanStatus,
     PaymentWebhookEvent,
     Transaction,
     TransactionStatus,
@@ -42,15 +40,16 @@ from app.services.auth_service import (
 from app.services.communications_service import CommunicationsService
 from app.services.customer_action_service import (
     CUSTOMER_ACTION_TTL,
-    INITIATING_ACTION_TTL,
     PROCESSING_ACTION_TTL,
     expire_customer_actions,
+    extend_stale_action,
     pending_customer_actions,
     reconcile_stale_customer_actions,
     resume_dues_customer_action,
 )
 from app.services.dues_service import _dues_collect_response, run_dues_collect
 from app.services.providers.factory import get_payment_provider
+from app.services.transaction_finalizer import check_transaction
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 logger = logging.getLogger(__name__)
@@ -239,60 +238,14 @@ async def reconcile_transaction(
         raise HTTPException(status_code=409, detail="Transaction has no provider reference")
 
     cooperative_id = tx.farmer.cooperative_id
-    transaction_type = tx.transaction_type
-    provider_payment_ref = tx.provider_payment_ref
-    provider_transfer_ref = tx.provider_transfer_ref
-    cooperative = db.query(Cooperative).filter(
-        Cooperative.id == cooperative_id
-    ).first()
-    provider = get_payment_provider()
-    if transaction_type == TransactionType.payout and provider_transfer_ref:
-        result = await provider.transfer_status(
-            reference=provider_transfer_ref,
-            account_number=provider.resolve_account_number(None),
-            id_type="2",
-        )
-    else:
-        result = await provider.payment_status(
-            external_ref=provider_payment_ref,
-            account_number=provider.resolve_account_number(
-                cooperative.wallet_account_id if cooperative else None
-            ),
-        )
-    provider_status = result.get("status", "pending")
-    db.expire_all()
-    tx = (
-        db.query(Transaction)
-        .filter(Transaction.id == transaction_id)
-        .with_for_update()
-        .one()
-    )
     previous_status = tx.status
-    if tx.status == TransactionStatus.completed:
-        pass
-    elif provider_status == "completed":
-        tx.status = TransactionStatus.completed
-    elif tx.status == TransactionStatus.pending and provider_status == "failed":
-        tx.status = TransactionStatus.failed
-    if tx.status in (TransactionStatus.completed, TransactionStatus.failed):
-        tx.customer_action = "none"
-        tx.action_expires_at = None
-    if tx.status == TransactionStatus.completed and tx.loan_id:
-        loan = (
-            db.query(Loan)
-            .filter(Loan.id == tx.loan_id)
-            .with_for_update()
-            .first()
+    result = await check_transaction(db, transaction_id)
+    if result.provider_status == "unavailable":
+        raise HTTPException(
+            status_code=502,
+            detail="The payment provider could not be reached. Try again shortly.",
         )
-        if loan and tx.transaction_type == TransactionType.repayment:
-            if loan.status == LoanStatus.disbursed:
-                loan.status = LoanStatus.repaid
-                loan.repaid_at = datetime.utcnow()
-        elif loan and tx.transaction_type == TransactionType.payout:
-            if loan.status == LoanStatus.approved:
-                loan.status = LoanStatus.disbursed
-                loan.provider_transfer_ref = tx.provider_transfer_ref
-                loan.disbursed_at = datetime.utcnow()
+    tx = result.transaction
     if current_user:
         db.add(
             AdminAuditLog(
@@ -302,9 +255,10 @@ async def reconcile_transaction(
                 resource_type="transaction",
                 resource_id=str(tx.id),
                 details=(
-                    f"provider_status={provider_status};"
+                    f"provider_status={result.provider_status};"
                     f"previous_status={previous_status.value};"
-                    f"applied_status={tx.status.value}"
+                    f"applied_status={tx.status.value};"
+                    f"outcome={result.outcome}"
                 ),
             )
         )
@@ -312,7 +266,9 @@ async def reconcile_transaction(
     db.refresh(tx)
     return {
         "transaction": TransactionResponse.model_validate(tx),
-        "provider_status": provider_status,
+        "provider_status": result.provider_status,
+        "outcome": result.outcome,
+        "needs_review": result.review,
         "reference": tx.provider_transfer_ref or tx.provider_payment_ref,
     }
 
@@ -413,46 +369,21 @@ async def collect_dues(
                 existing.action_expires_at
                 and existing.action_expires_at <= datetime.utcnow()
             ):
-                try:
-                    payment_provider = get_payment_provider()
-                    coop = db.query(Cooperative).filter(Cooperative.id == farmer.cooperative_id).first()
-                    coop_account = payment_provider.resolve_account_number(
-                        coop.wallet_account_id if coop else None
-                    )
-                    status_result = await payment_provider.payment_status(
-                        external_ref=existing.provider_payment_ref,
-                        account_number=coop_account,
-                    )
-                except Exception as exc:
+                check = await check_transaction(db, existing.id)
+                if check.provider_status == "unavailable":
                     raise HTTPException(
                         status_code=503,
                         detail=(
                             "The existing payment request could not be reconciled. "
                             "Try again shortly."
                         ),
-                    ) from exc
-                db.expire_all()
-                existing = (
-                    db.query(Transaction)
-                    .filter(Transaction.id == existing.id)
-                    .with_for_update()
-                    .one()
-                )
-                provider_status = status_result.get("status", "pending")
-                if provider_status == "completed":
-                    existing.status = TransactionStatus.completed
-                    existing.customer_action = "none"
-                    existing.action_expires_at = None
-                elif provider_status == "failed":
-                    existing.status = TransactionStatus.failed
-                    existing.customer_action = "none"
-                    existing.action_expires_at = None
-                    existing = None
-                else:
-                    existing.action_expires_at = (
-                        datetime.utcnow() + INITIATING_ACTION_TTL
                     )
-                db.commit()
+                existing = check.transaction
+                if existing.status == TransactionStatus.failed:
+                    existing = None
+                elif existing.status == TransactionStatus.pending:
+                    extend_stale_action(db, existing.id)
+                    db.refresh(existing)
             if existing is not None:
                 return _dues_collect_response(
                     existing,

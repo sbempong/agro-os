@@ -435,6 +435,37 @@ class MoolreService:
                 return {"success": False, "error": str(exc)}
         return {"success": False, "error": "max retries exceeded"}
 
+    @staticmethod
+    def _status_result(raw: dict) -> dict[str, Any]:
+        """Normalise a transaction status reply.
+
+        ``unavailable`` means we got no answer, which is not the same as the
+        provider saying the transaction is pending.
+        """
+        tx_data = raw.get("data")
+        if not isinstance(tx_data, dict):
+            tx_data = {}
+        # txstatus: 1=Success, 0=Pending, 2=Failed
+        code = str(tx_data.get("txstatus"))
+        status = {"1": "completed", "0": "pending", "2": "failed"}.get(code, "pending")
+        # "pending" alone also covers no reply and an unknown reference.
+        answered = raw.get("status") is not None and raw.get("status_code", 200) in (
+            200,
+            400,
+            404,
+            422,
+        )
+        return {
+            "success": status == "completed",
+            "status": status,
+            "transaction_id": tx_data.get("transactionid"),
+            "amount": tx_data.get("amount"),
+            "answered": answered,
+            "unavailable": not answered,
+            "in_progress": code == "0",
+            "raw": raw,
+        }
+
     # ------------------------------------------------------------------
     # Payments — collect dues via USSD push
     # ------------------------------------------------------------------
@@ -507,6 +538,7 @@ class MoolreService:
             "provider_payment_ref": (raw.get("data") if not verification_required else None) or ext_ref,
             "external_ref": ext_ref,
             "message": raw.get("message") or raw.get("error", ""),
+            "outcome_unknown": outcome == "failed" and bool(raw.get("outcome_unknown")),
             "raw": raw,
         }
 
@@ -524,17 +556,7 @@ class MoolreService:
             "accountnumber": acc,
         }
         raw = await self._post("/open/transact/status", payload)
-        tx_data = raw.get("data", {}) or {}
-        # txstatus: 1=Success, 0=Pending, 2=Failed
-        tx_status_map = {1: "completed", 0: "pending", 2: "failed"}
-        tx_status = tx_status_map.get(tx_data.get("txstatus"), "pending")
-        return {
-            "success": tx_data.get("txstatus") == 1,
-            "status": tx_status,
-            "transaction_id": tx_data.get("transactionid"),
-            "amount": tx_data.get("amount"),
-            "raw": raw,
-        }
+        return self._status_result(raw)
 
     # ------------------------------------------------------------------
     # Transfers — loan disbursement / payout
@@ -626,21 +648,7 @@ class MoolreService:
             "accountnumber": acc,
         }
         raw = await self._post("/open/transact/status", payload, headers=self._private_key_headers())
-        tx_data = raw.get("data", {}) or {}
-        tx_status_map = {"1": "completed", "0": "pending", "2": "failed"}
-        tx_code = str(tx_data.get("txstatus"))
-        tx_status = tx_status_map.get(tx_code, "pending")
-        return {
-            "success": tx_status == "completed",
-            "status": tx_status,
-            # "pending" alone also covers no reply and an unknown reference.
-            "answered": raw.get("status") is not None
-            and raw.get("status_code", 200) in (200, 400, 404, 422),
-            "in_progress": tx_code == "0",
-            "transaction_id": tx_data.get("transactionid"),
-            "amount": tx_data.get("amount"),
-            "raw": raw,
-        }
+        return self._status_result(raw)
 
     async def internal_transfer(
         self,
@@ -673,6 +681,7 @@ class MoolreService:
             "success": success,
             "external_ref": ext_ref,
             "message": raw.get("message") or raw.get("error", ""),
+            "outcome_unknown": not success and bool(raw.get("outcome_unknown")),
             "raw": raw,
         }
 

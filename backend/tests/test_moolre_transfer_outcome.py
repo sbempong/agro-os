@@ -78,3 +78,4 @@ def test_status_check_says_whether_the_provider_answered(
         answered,
         in_progress,
     )
+    assert result["unavailable"] is not answered

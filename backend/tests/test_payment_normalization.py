@@ -32,11 +32,36 @@ def test_moolre_success_payload_is_normalized():
     assert event.metadata["raw"]["data"]["externalref"] == "dues-123"
 
 
-def test_moolre_non_success_status_maps_to_failed():
-    event = normalize_moolre_payload(_moolre(status=0, externalref="dues-1", amount="10"))
+def test_moolre_explicit_failure_maps_to_failed():
+    event = normalize_moolre_payload(
+        {"status": 0, "message": "Transaction Failed", "data": {"externalref": "dues-1"}}
+    )
     assert event.status == "failed"
     assert not event.is_success
     assert event.event_type == "payment.failed"
+
+
+@pytest.mark.parametrize(
+    ("status", "data", "expected"),
+    [
+        (1, {"txstatus": 1}, "success"),
+        ("1", {"txstatus": "1"}, "success"),
+        (1, {"txstatus": 0}, "pending"),
+        (0, {"txstatus": 0}, "pending"),
+        (1, {"txstatus": 2}, "failed"),
+        (0, {"txstatus": 2}, "failed"),
+        # Nothing here says the payment failed.
+        (0, {}, "pending"),
+        (0, {"txstatus": 1}, "unknown"),
+        (1, {"txstatus": 7}, "unknown"),
+        (9, {}, "unknown"),
+        (None, {}, "unknown"),
+    ],
+)
+def test_moolre_transaction_status_decides_the_outcome(status, data, expected):
+    event = normalize_moolre_payload(_moolre(status=status, externalref="r", **data))
+    assert event.status == expected
+    assert event.is_success is (expected == "success")
 
 
 def test_moolre_keeps_external_ref_when_transaction_id_is_absent():
@@ -63,7 +88,7 @@ def test_moolre_uses_value_when_amount_missing_and_tolerates_bad_numbers():
 def test_moolre_malformed_payloads_do_not_raise(payload):
     event = normalize_moolre_payload(payload)
     assert event.external_ref == ""
-    assert event.status in {"success", "failed"}
+    assert event.status in {"success", "unknown"}
     assert event.amount == 0.0
 
 
