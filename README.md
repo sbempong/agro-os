@@ -85,7 +85,7 @@ agro-os/
 
 ### Prerequisites
 
-* Node.js (v18+)
+* Node.js (v22.22.2+)
 * Python (3.10+)
 * Supabase CLI (optional, for local DB management)
 * Payment provider sandbox credentials

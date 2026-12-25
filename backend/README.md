@@ -19,7 +19,7 @@ The AgroOS FastAPI backend exposes the AgroOS API, handles Moolre webhooks, calc
 ### Prerequisites
 
 - Python 3.10+
-- Node.js 18+ (for `npm run` scripts)
+- Node.js 22.22.2+ (for `npm run` scripts)
 - A Supabase project **or** use the in-memory SQLite that the test suite spins up automatically
 
 ### Installation
