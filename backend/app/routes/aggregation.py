@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database.db import get_db
+from app.database.errors import conflict_on_duplicate
 from app.dependencies.cooperative_scope import resolve_cooperative_scope
 from app.models.models import (
     AdminAuditLog,
@@ -66,7 +67,8 @@ def create_batch(
         created_by=_actor(current_user),
     )
     db.add(batch)
-    db.flush()
+    with conflict_on_duplicate(db, "A batch with this code already exists"):
+        db.flush()
     db.add(
         AdminAuditLog(
             cooperative_id=cooperative_id,
