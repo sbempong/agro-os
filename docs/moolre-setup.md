@@ -26,6 +26,16 @@ AgroOS uses different Moolre auth expectations by environment:
 
 If wallet/account endpoints return auth failures, double-check that your header set matches the environment.
 
+To check credentials, with the virtual environment active:
+
+```bash
+cd backend
+python scripts/check_moolre.py --yes-call-provider
+```
+
+This reads the wallet status from whichever environment `backend/.env` points
+to. Adding `--push-payment PHONE` also sends a real GHS 1.00 payment prompt.
+
 ## 3) Callback URL format
 
 Set your Moolre callback URL exactly as:
