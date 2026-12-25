@@ -35,6 +35,18 @@ export async function disbursePayroll(cooperativeId, periodStart, periodEnd) {
   return res.json()
 }
 
+// Re-checks payouts stuck in "processing" with the provider. Never sends money.
+export async function reconcilePayroll(cooperativeId, periodStart, periodEnd) {
+  const res = await apiFetch(`${API_URL}/payroll/reconcile?cooperative_id=${cooperativeId}`, {
+    method: 'POST', headers: authHeaders(true), body: JSON.stringify({ period_start: periodStart, period_end: periodEnd }),
+  })
+  if (!res.ok) {
+    const e = await res.json().catch(() => ({}))
+    throw apiErrorFromBody(e, res.status, 'Failed to check payroll status')
+  }
+  return res.json()
+}
+
 export async function fetchPayrollHistory(cooperativeId) {
   if (!cooperativeId) return []
   const res = await apiFetch(`${API_URL}/payroll/history?cooperative_id=${cooperativeId}`, { headers: authHeaders() })
