@@ -15,6 +15,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.database.db import Base
 from app.models.models import Cooperative
 from app.models.wage_payout import PayoutStatus, WagePayout
+from app.models.work_task import WorkTask  # noqa: F401 - attendance references its table
 from app.models.worker import Worker
 from app.models.worker_attendance import WorkerAttendance
 from app.services import payroll_service
