@@ -32,7 +32,8 @@ def _to_at_response(resp: UssdResponse) -> Response:
     return Response(content=f"{prefix} {resp.text}", media_type="text/plain")
 
 
-def _verify_secret(request: Request) -> None:
+def verify_callback_secret(request: Request) -> None:
+    """Reject callers without the gateway secret; also usable as a dependency."""
     settings = get_settings()
     configured_secret = settings.ussd_callback_secret
     if not configured_secret:
@@ -64,7 +65,7 @@ async def handle_at_callback(
     text: str,
     db: Session,
 ) -> Response:
-    _verify_secret(request)
+    verify_callback_secret(request)
     req = to_ussd_request(session_id=session_id, phone_number=phone_number, text=text)
     resp = await _ussd_app.handle(req, db)
     return _to_at_response(resp)

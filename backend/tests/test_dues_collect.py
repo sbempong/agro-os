@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.models.models import Transaction, TransactionStatus, TransactionType
+from app.models.models import Cooperative, Transaction, TransactionStatus, TransactionType
 
 
 def _tp14_result(ext_ref: str) -> dict:
@@ -44,11 +44,9 @@ def _failed_result(ext_ref: str) -> dict:
     }
 
 
-def test_collect_dues_uses_cooperative_account(client, farmer, cooperative):
-    client.put(
-        f"/cooperatives/{cooperative['id']}",
-        json={"wallet_account_id": "COOP-DUES-777"},
-    )
+def test_collect_dues_uses_cooperative_account(client, farmer, cooperative, db):
+    db.get(Cooperative, cooperative["id"]).wallet_account_id = "COOP-DUES-777"
+    db.commit()
 
     with patch(
         "app.services.providers.moolre_adapter.MoolrePaymentAdapter.initiate_payment",

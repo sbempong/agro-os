@@ -304,6 +304,7 @@ while the contract is live; see [`docs/billing.md`](../docs/billing.md) and
 | POST | `/webhooks/payment` | Payment confirmation webhook (HMAC verified). Path is `WEBHOOK_CALLBACK_PATH`; legacy alias `/webhooks/moolre/payment` |
 | POST | `/webhooks/ussd` | USSD session handler, Moolre JSON contract (7-option farmer menu). Legacy alias `/webhooks/moolre/ussd` |
 | POST | `/ussd/callback` | USSD session handler, Africa's Talking contract (same menu) |
+| POST | `/ussd/worker/menu` | Worker schedule and pay menu; needs `?secret=<USSD_CALLBACK_SECRET>` |
 
 ### Agro-AI
 | Method | Path | Description |
