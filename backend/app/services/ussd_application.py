@@ -57,6 +57,10 @@ SMS_PREFS_UNCHANGED_MSG = "No change made to your SMS alerts."
 NOT_REGISTERED_MSG = "Phone not registered with AgroOS. Contact your cooperative."
 LINK_COOP_CODE_PROMPT = "Enter your 4-digit Cooperative Code:"
 LINK_FARMER_CODE_PROMPT = "Enter your 6-digit Farmer ID:"
+LINK_SHARED_MSG = (
+    "This Farmer ID is used by more than one cooperative, so its phone cannot "
+    "be changed here. Contact AgroOS support."
+)
 LINK_SUCCESS_MSG = (
     "Phone linked successfully!\nPlease dial the code again to access your account."
 )
@@ -499,6 +503,13 @@ class UssdApplicationService:
                 msg = "System error. Farmer not found."
                 log_ussd_session(db, session_id=session_id, phone=msisdn, input_path=message, response_text=msg, farmer=None)
                 return UssdResponse(text=msg, continue_session=False)
+            from app.services.membership_service import belongs_to_other_cooperative
+
+            # Farmer IDs are visible to each cooperative's staff, so knowing one
+            # must not be enough to redirect another cooperative's payouts.
+            if belongs_to_other_cooperative(membership, db):
+                log_ussd_session(db, session_id=session_id, phone=msisdn, input_path=message, response_text=LINK_SHARED_MSG, farmer=None)
+                return UssdResponse(text=LINK_SHARED_MSG, continue_session=False)
             farmer_obj.phone = msisdn
             db.commit()
             log_ussd_session(db, session_id=session_id, phone=msisdn, input_path=message, response_text=LINK_SUCCESS_MSG, farmer=membership)

@@ -121,6 +121,14 @@ def update_cooperative(
         update_values["subscription_expires_at"] = None
         update_values["subscription_band"] = None
 
+    # Money is collected into this account, so it only ever comes from provisioning.
+    requested_wallet = update_values.pop("wallet_account_id", None)
+    if (requested_wallet or None) not in (None, coop.wallet_account_id):
+        raise HTTPException(
+            status_code=403,
+            detail="The wallet account is set by wallet provisioning and cannot be edited",
+        )
+
     for field, value in update_values.items():
         setattr(coop, field, value)
 
