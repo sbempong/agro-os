@@ -29,7 +29,7 @@ When the database is seeded, Agro-AI assessments are built from DB farmer record
 | Agro-AI scores | GET | `/api/farmers` | Assessment objects (see below) |
 | Credit summary | GET | `/api/agro-ai/credit-summary` | Summary object |
 | Attendance → recent records | GET | `/meetings/attendance?skip=0&limit=20` | `{items, total}` across all members, newest first (`fetchCooperativeAttendance`). `/farmers/{id}/attendance` still serves one member |
-| Attendance → log meeting | POST | `/meetings/attendance` | `{event_name, event_date, records: [{farmer_id, attended}]}` — the whole meeting is saved or none of it. Sending the same name and date again updates that meeting. Roles: admin, finance_officer (coop); farm roles on solo farms |
+| Attendance → log meeting | POST | `/meetings/attendance` | `{event_name, event_date, records: [{farmer_id, attended}]}` — the whole meeting is saved or none of it. Sending the same name and date again updates that meeting. Roles: admin, finance_officer. Needs a plan with members, so not Solo |
 | Scores → recalculate | POST | `/farmers/{id}/recalculate-trust-score` | Admin. Attendance over the last 12 months is 15% of the score (neutral 50 with no records) |
 
 **FarmerResponse** (abbreviated):
