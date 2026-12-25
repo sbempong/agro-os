@@ -87,7 +87,6 @@ COMMERCE_WRITES = [
     ("patch", "/buyers/1"),
     ("post", "/sales/"),
     ("post", "/settlements/sales/1/calculate"),
-    ("post", "/settlements/sales/1/calculate"),
 ]
 COMMERCE_READS = [
     "/intakes/",
