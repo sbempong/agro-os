@@ -45,7 +45,7 @@ def list_workers(
     query = db.query(Worker).filter(Worker.cooperative_id == cooperative_id)
     if not include_inactive:
         query = query.filter(Worker.status != WorkerStatus.inactive)
-    return query.offset(skip).limit(limit).all()
+    return query.order_by(Worker.id).offset(skip).limit(limit).all()
 
 
 @router.get("/{worker_id}", response_model=WorkerResponse)

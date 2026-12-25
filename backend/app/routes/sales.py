@@ -156,6 +156,27 @@ def list_sales(
     return query.order_by(ProduceSale.created_at.desc()).all()
 
 
+@router.get("/receipts", response_model=list[ReceiptResponse])
+def list_all_receipts(
+    cooperative_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_current_user),
+):
+    """Receipts for every sale, so the sales list needs one request, not one each."""
+    return (
+        db.query(BuyerPaymentReceipt)
+        .filter(
+            BuyerPaymentReceipt.cooperative_id == _scope(current_user, cooperative_id)
+        )
+        .order_by(
+            BuyerPaymentReceipt.sale_id,
+            BuyerPaymentReceipt.created_at,
+            BuyerPaymentReceipt.id,
+        )
+        .all()
+    )
+
+
 @router.post("/{sale_id}/confirm", response_model=SaleResponse)
 def confirm_sale(
     sale_id: int,

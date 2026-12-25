@@ -216,7 +216,7 @@ def list_farmers(
         )
     return (
         query.join(Farmer)
-        .order_by(Farmer.name)
+        .order_by(Farmer.name, CooperativeMembership.id)
         .offset(skip)
         .limit(limit)
         .all()

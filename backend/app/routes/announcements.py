@@ -29,7 +29,7 @@ def list_announcements(
             Announcement.cooperative_id == cooperative_id,
             Announcement.deleted_at.is_(None),
         )
-        .order_by(Announcement.created_at.desc())
+        .order_by(Announcement.created_at.desc(), Announcement.id.desc())
         .offset(skip)
         .limit(limit)
         .all()

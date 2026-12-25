@@ -22,13 +22,14 @@ When the database is seeded, Agro-AI assessments are built from DB farmer record
 
 | UI | Method | Path | Response |
 |----|--------|------|----------|
-| Member list | GET | `/farmers/` | `FarmerResponse[]` |
+| Overview figures | GET | `/dashboard/summary` | `DashboardSummary`: member, credit and dues totals over the whole cooperative, the members to highlight and the latest payments |
+| Member list | GET | `/dashboard/members?skip=0&limit=500` | `{items: FarmerResponse[], total}`, by name. The dashboard loads every page. `/farmers/` still serves pages of up to 100 |
 | Add member | POST | `/farmers/` | `FarmerResponse`. `sms_consent` defaults to `false`; send `true` only when the member explicitly agreed |
 | Edit member / SMS consent | PUT | `/farmers/{id}` | `FarmerResponse`. Changing `sms_consent` stamps `sms_consent_at` / `sms_opt_out_at` and writes an admin audit row (`member.sms_consent_granted` / `member.sms_consent_withdrawn`) |
 | Agro-AI scores | GET | `/api/farmers` | Assessment objects (see below) |
 | Credit summary | GET | `/api/agro-ai/credit-summary` | Summary object |
-| Attendance → recent records | GET | `/farmers/{id}/attendance?limit=5` | `AttendanceResponse[]` per member; the dashboard merges one call per member (`fetchCooperativeAttendance`) |
-| Attendance → log meeting | POST | `/farmers/{id}/attendance` | `{farmer_id, event_name, event_date, attended}` — one row per member per meeting (`recordMeetingAttendance`). Roles: admin, finance_officer (coop); farm roles on solo farms |
+| Attendance → recent records | GET | `/meetings/attendance?skip=0&limit=20` | `{items, total}` across all members, newest first (`fetchCooperativeAttendance`). `/farmers/{id}/attendance` still serves one member |
+| Attendance → log meeting | POST | `/meetings/attendance` | `{event_name, event_date, records: [{farmer_id, attended}]}` — the whole meeting is saved or none of it. Sending the same name and date again updates that meeting. Roles: admin, finance_officer (coop); farm roles on solo farms |
 | Scores → recalculate | POST | `/farmers/{id}/recalculate-trust-score` | Admin. Attendance over the last 12 months is 15% of the score (neutral 50 with no records) |
 
 **FarmerResponse** (abbreviated):
@@ -74,7 +75,7 @@ When the database is seeded, Agro-AI assessments are built from DB farmer record
 
 | UI | Method | Path | Response |
 |----|--------|------|----------|
-| Payment history | GET | `/transactions/` | `TransactionResponse[]` |
+| Payment history | GET | `/dashboard/transactions?skip=0&limit=500` | `{items, total, stats}`, newest first. `stats` covers the whole cooperative and comes with the first page only. Roles: admin, finance_officer |
 | Wallet balance | GET | `/transactions/provider/wallet-balance` | Provider wallet object (`/transactions/moolre/wallet-balance` is a legacy alias) |
 | Wallet transactions | GET | `/transactions/provider/account-transactions` | Provider transaction list (`/transactions/moolre/account-transactions` is a legacy alias) |
 | Webhook audit | GET | `/transactions/webhook-events` | `PaymentWebhookEventResponse[]` |
@@ -90,11 +91,11 @@ signed USSD session. The dashboard never initiates a debit or accepts an OTP.
 
 | UI | Method | Path |
 |----|--------|------|
-| Loans tab | GET | `/loans/` |
+| Loans tab | GET | `/dashboard/loans` (`{items, total, stats}`; admin, finance_officer) |
 | Approve/reject request | POST | `/loans/{loan_id}/approve`, `/loans/{loan_id}/reject` |
 | Disburse loan | POST | `/loans/{loan_id}/disburse` |
 | Send repayment reminder | POST | `/loans/{loan_id}/reminders` |
-| Production tab | GET | `/production/` |
+| Production tab | GET | `/dashboard/productions` (`{items, total, stats}`) |
 | SMS tab | GET/POST | `/communications/logs`, `/communications/sms/broadcast` |
 
 Members use `production_focus` (`crop`, `animal`, or `mixed`). Animal and mixed
@@ -229,7 +230,8 @@ Core endpoints:
 - `POST/GET /aggregation-batches/`, `POST /aggregation-batches/{id}/intakes`,
   and `POST /aggregation-batches/{id}/close`
 - `POST/GET/PATCH /buyers/`
-- `POST/GET /sales/`, `POST /sales/{id}/confirm`, and buyer receipt
+- `POST/GET /sales/`, `GET /sales/receipts` (receipts for every sale),
+  `POST /sales/{id}/confirm`, and buyer receipt
   submission plus independent `verify|reject` decisions
 - `POST /settlements/sales/{sale_id}/calculate`, `GET /settlements/`,
   and settlement `submit|approve|disburse|retry-failed|reconcile` actions

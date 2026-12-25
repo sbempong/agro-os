@@ -43,7 +43,7 @@ def list_attendance(
         query = query.filter(WorkerAttendance.date >= date_from)
     if date_to:
         query = query.filter(WorkerAttendance.date <= date_to)
-    return query.order_by(WorkerAttendance.date.desc()).offset(skip).limit(limit).all()
+    return query.order_by(WorkerAttendance.date.desc(), WorkerAttendance.id.desc()).offset(skip).limit(limit).all()
 
 
 @router.post("/", response_model=AttendanceResponse, status_code=201)

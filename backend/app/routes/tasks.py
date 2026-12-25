@@ -57,7 +57,7 @@ def list_tasks(
     query = db.query(WorkTask).options(joinedload(WorkTask.assignments)).filter(WorkTask.cooperative_id == cooperative_id)
     if status:
         query = query.filter(WorkTask.status == TaskStatus(status))
-    return query.order_by(WorkTask.scheduled_date.desc()).offset(skip).limit(limit).all()
+    return query.order_by(WorkTask.scheduled_date.desc(), WorkTask.id.desc()).offset(skip).limit(limit).all()
 
 
 @router.post("/", response_model=TaskResponse, status_code=201)

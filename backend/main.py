@@ -28,11 +28,13 @@ from app.routes import (
     buyers,
     communications,
     cooperatives,
+    dashboard,
     farmers,
     farm_production,
     intake,
     loans,
     marketing,
+    meetings,
     organizations,
     payroll,
     plans,
@@ -223,6 +225,8 @@ app.include_router(cooperatives.router)
 app.include_router(subscriptions.router)
 app.include_router(organizations.router)
 app.include_router(farmers.router)
+app.include_router(dashboard.router)
+app.include_router(meetings.router)
 app.include_router(intake.router)
 app.include_router(aggregation.router)
 app.include_router(buyers.router)

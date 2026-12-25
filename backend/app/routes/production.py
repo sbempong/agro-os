@@ -117,7 +117,12 @@ def list_productions(
         query = query.filter(Production.production_kind == production_kind)
     if product_name is not None:
         query = query.filter(Production.product_name.ilike(f"%{product_name}%"))
-    return query.order_by(Production.created_at.desc()).offset(skip).limit(limit).all()
+    return (
+        query.order_by(Production.created_at.desc(), Production.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
 
 
 @router.get("/farmer/{farmer_id}", response_model=list[ProductionResponse])
