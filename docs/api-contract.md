@@ -182,8 +182,9 @@ link is non-reusable. The payment webhook resolves the provider's
 `pre_checkout` intents move `pending → paid` on webhook and `paid → consumed`
 when signup redeems them with `checkout_ref`.
 
-**Lifecycle.** Free signups start a 14-day Growth trial (`subscription_status =
-trial`, plan stays `starter`); paid periods are 30 days with a 7-day grace
+**Lifecycle.** Free signups start a 14-day trial (Growth for a
+cooperative, Solo for a solo farm; `subscription_status = trial`, plan stays
+`starter`); paid periods are 30 days with a 7-day grace
 period (`past_due`) before `expired`. Limits and feature gates always use the
 *effective* plan from `subscription_lifecycle.effective_plan_key`, never the
 raw `subscription_plan` column. Routes that need a live paid plan use

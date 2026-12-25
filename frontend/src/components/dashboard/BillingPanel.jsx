@@ -24,7 +24,7 @@ const STATUS_COLORS = {
 }
 
 const STATUS_COPY = {
-  trial: (s) => `Growth trial · ${s.days_remaining ?? 0} day${s.days_remaining === 1 ? '' : 's'} left. Pick a plan to keep paid features after the trial.`,
+  trial: (s, planName) => `${planName ? `${planName} trial` : 'Trial'} · ${s.days_remaining ?? 0} day${s.days_remaining === 1 ? '' : 's'} left. Pick a plan to keep paid features after the trial.`,
   past_due: (s) => `Payment past due. Paid features stay on for ${s.days_remaining ?? 0} more day${s.days_remaining === 1 ? '' : 's'} of grace — renew to avoid losing them.`,
   expired: () => 'Subscription expired. You are on the free tier; renew or choose a plan to restore paid features.',
   cancelled: (s) => `Cancellation scheduled. Paid features remain until ${fmtDate(s.expires_at)}; resume any time before then.`,
@@ -163,7 +163,7 @@ export default function BillingPanel({ cooperative, cooperativeId, onRefresh }) 
     successMessage: `Plan changed to ${freePlan.name}.`,
   })
 
-  const statusCopy = STATUS_COPY[currentStatus]?.(status || {})
+  const statusCopy = STATUS_COPY[currentStatus]?.(status || {}, plans.find((p) => p.key === status?.effective_plan_key)?.name)
   const alertTone = ['past_due', 'expired'].includes(currentStatus)
     ? { bg: '#FFFBEB', border: '#FBBF24', fg: '#92400E' }
     : { bg: '#EFF6FF', border: '#BFDBFE', fg: '#1E3A8A' }
