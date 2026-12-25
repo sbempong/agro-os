@@ -1,21 +1,32 @@
 """Focused cooperative market and settlement workflow coverage."""
 
+import asyncio
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from fastapi import BackgroundTasks
 
 from app.config import get_settings
 from app.models.models import (
     Cooperative,
     CooperativeMembership,
     Farmer,
+    ProduceSale,
+    ProduceSaleStatus,
+    SettlementLineStatus,
+    SettlementRun,
+    SettlementStatus,
     Transaction,
+    TransactionStatus,
     User,
 )
+from app.routes import webhooks
+from app.routes.webhooks import _process_payment_payload
 from app.services.auth_service import create_access_token, get_password_hash
 from app.services.communications_service import CommunicationsService
 from app.services.moolre_service import MoolreService
+from tests.test_webhooks import _make_payment_payload
 
 
 def _add_farmer(client, cooperative_id: int, name: str, phone: str):
@@ -521,3 +532,147 @@ def test_animal_lot_settles_through_the_same_pipeline(client, cooperative):
     settlement = _calculate(client, cooperative["id"], sale.json()["id"])
     assert Decimal(settlement["gross_total"]) == Decimal("1500.00")
     assert Decimal(str(settlement["lines"][0]["quantity_kg"])) == Decimal("10.000")
+
+
+def _disbursed_settlement(client, db, cooperative, farmer, monkeypatch, on_transfer=None):
+    """Approve and disburse a two-line settlement with a mocked provider."""
+    _, sale = _market(client, cooperative, farmer)
+    _fund_sale(client, cooperative["id"], sale["id"])
+    settlement = _calculate(client, cooperative["id"], sale["id"])
+    params = {"cooperative_id": cooperative["id"]}
+    for step in ("submit", "approve"):
+        client.post(f"/settlements/{settlement['id']}/{step}", params=params)
+
+    async def wallet(_self, _account=None):
+        return "TEST-ACCOUNT-001", None
+
+    async def transfer(_self, **kwargs):
+        if on_transfer:
+            on_transfer(kwargs["external_ref"], str(kwargs["amount"]))
+        return {
+            "success": True,
+            "provider_transfer_ref": kwargs["external_ref"],
+            "message": "accepted",
+        }
+
+    monkeypatch.setattr(MoolreService, "resolve_verified_account", wallet)
+    monkeypatch.setattr(MoolreService, "initiate_transfer", transfer)
+    response = client.post(f"/settlements/{settlement['id']}/disburse", params=params)
+    assert response.status_code == 200, response.text
+    return settlement["id"], sale["id"], params
+
+
+def _payout_webhook(db, reference, amount, status=1):
+    tasks = BackgroundTasks()
+    _process_payment_payload(
+        _make_payment_payload(reference, status=status, amount=amount),
+        db,
+        tasks,
+        signature_valid=True,
+    )
+    return [task.func.__name__ for task in tasks.tasks]
+
+
+def _payouts(db):
+    return (
+        db.query(Transaction)
+        .filter(Transaction.settlement_line_id.is_not(None))
+        .order_by(Transaction.id)
+        .all()
+    )
+
+
+def test_payout_webhooks_complete_settlement_without_charging_farmer(
+    client, db, cooperative, farmer, monkeypatch
+):
+    settlement_id, sale_id, _ = _disbursed_settlement(
+        client, db, cooperative, farmer, monkeypatch
+    )
+    for tx in _payouts(db):
+        queued = _payout_webhook(db, tx.provider_payment_ref, str(tx.amount))
+        assert queued == ["_send_settlement_statement"]
+
+    db.expire_all()
+    settlement = db.get(SettlementRun, settlement_id)
+    assert settlement.status == SettlementStatus.completed
+    assert {line.status for line in settlement.lines} == {SettlementLineStatus.paid}
+    assert db.get(ProduceSale, sale_id).status == ProduceSaleStatus.settled
+
+
+def test_failed_payout_webhook_makes_line_retryable(
+    client, db, cooperative, farmer, monkeypatch
+):
+    settlement_id, _, params = _disbursed_settlement(
+        client, db, cooperative, farmer, monkeypatch
+    )
+    first, second = _payouts(db)
+    assert _payout_webhook(db, first.provider_payment_ref, str(first.amount), 0) == []
+    _payout_webhook(db, second.provider_payment_ref, str(second.amount))
+
+    db.expire_all()
+    assert (
+        db.get(SettlementRun, settlement_id).status == SettlementStatus.partially_paid
+    )
+    retry = client.post(f"/settlements/{settlement_id}/retry-failed", params=params)
+    assert retry.status_code == 200, retry.text
+    assert len(retry.json()["attempted_line_ids"]) == 1
+
+
+def test_webhook_arriving_during_disburse_is_not_overwritten(
+    client, db, cooperative, farmer, monkeypatch
+):
+    settlement_id, _, _ = _disbursed_settlement(
+        client,
+        db,
+        cooperative,
+        farmer,
+        monkeypatch,
+        on_transfer=lambda ref, amount: _payout_webhook(db, ref, amount),
+    )
+
+    db.expire_all()
+    settlement = db.get(SettlementRun, settlement_id)
+    assert {line.status for line in settlement.lines} == {SettlementLineStatus.paid}
+    assert settlement.status == SettlementStatus.completed
+
+
+def test_reconcile_repairs_lines_stuck_after_payout_completed(
+    client, db, cooperative, farmer, monkeypatch
+):
+    settlement_id, _, params = _disbursed_settlement(
+        client, db, cooperative, farmer, monkeypatch
+    )
+    # State left behind by the old webhook: transaction final, line untouched.
+    for tx in _payouts(db):
+        tx.status = TransactionStatus.completed
+    db.commit()
+
+    async def sms(_self, **_kwargs):
+        return {"success": True}
+
+    monkeypatch.setattr(CommunicationsService, "send_settlement_statement", sms)
+    response = client.post(f"/settlements/{settlement_id}/reconcile", params=params)
+    assert response.status_code == 200, response.text
+    assert response.json()["settlement"]["status"] == "completed"
+
+
+def test_settlement_statement_task_texts_the_farmer(
+    client, db, cooperative, farmer, monkeypatch
+):
+    settlement_id, _, _ = _disbursed_settlement(
+        client, db, cooperative, farmer, monkeypatch
+    )
+    sent = []
+
+    async def sms(_self, *, settlement, line, db):
+        sent.append((settlement.id, line.id))
+        return {"success": True}
+
+    def session():
+        yield db
+
+    monkeypatch.setattr(CommunicationsService, "send_settlement_statement", sms)
+    monkeypatch.setattr(webhooks, "get_db", session)
+    line_id = _payouts(db)[0].settlement_line_id
+    asyncio.run(webhooks._send_settlement_statement(line_id))
+    assert sent == [(settlement_id, line_id)]
