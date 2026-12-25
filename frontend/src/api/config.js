@@ -43,14 +43,20 @@ function isAuthLifecycleUrl(url) {
   )
 }
 
+/**
+ * Returns false when the session is over. Throws a retryable ApiError when it
+ * could not be renewed just now (server error, rate limit, no connection), so
+ * a brief outage does not sign the user out.
+ */
 async function trySilentRefresh(url) {
   if (isAuthLifecycleUrl(url)) return false
   try {
     const { refreshAccessToken } = await import('./auth')
     await refreshAccessToken()
     return true
-  } catch {
-    return false
+  } catch (err) {
+    if (isSessionRejected(err)) return false
+    throw new ApiError('Could not renew your session just now. Check your connection and try again.', 503)
   }
 }
 
@@ -65,6 +71,11 @@ export class ApiError extends Error {
   }
 }
 
+/** True when the API refused the session itself, as opposed to being unavailable. */
+export function isSessionRejected(err) {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403)
+}
+
 /** Entitlement error codes returned with HTTP 403 by the plan gates. */
 export const ENTITLEMENT_CODES = new Set([
   'plan_limit_reached',
@@ -72,12 +83,28 @@ export const ENTITLEMENT_CODES = new Set([
   'feature_not_in_plan',
 ])
 
+/** One entry of FastAPI's 422 `detail` array: `{ loc: ['body', 'phone'], msg, type }`. */
+function validationMessage(item) {
+  if (typeof item === 'string') return item
+  if (typeof item?.msg !== 'string') return ''
+  // Our own validators write complete sentences; Pydantic adds this prefix.
+  const custom = item.msg.replace(/^Value error, /, '')
+  if (custom !== item.msg) return custom
+  const field = Array.isArray(item.loc) ? item.loc.filter(part => typeof part === 'string').at(-1) : null
+  if (!field || field === 'body') return item.msg
+  const label = field.replaceAll('_', ' ')
+  return `${label.charAt(0).toUpperCase()}${label.slice(1)}: ${item.msg}`
+}
+
 /**
- * Turn a FastAPI `detail` (string or structured object) into a user-facing
- * message. Entitlement details carry their own `message`.
+ * Turn a FastAPI `detail` (string, validation array or structured object) into
+ * a user-facing message. Entitlement details carry their own `message`.
  */
 export function detailToMessage(detail, fallback = 'Request failed') {
   if (typeof detail === 'string' && detail) return detail
+  if (Array.isArray(detail)) {
+    return detail.map(validationMessage).filter(Boolean).join('; ') || fallback
+  }
   if (detail && typeof detail === 'object') {
     if (typeof detail.message === 'string') return detail.message
     if (typeof detail.msg === 'string') return detail.msg
@@ -91,13 +118,17 @@ export function isEntitlementError(err) {
   return Boolean(err?.detail && ENTITLEMENT_CODES.has(err.detail.code))
 }
 
+function structuredDetail(detail) {
+  return detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : null
+}
+
 /**
  * Build an ApiError from a non-OK response whose body has already been read
  * as JSON (or failed to parse). Keeps the structured detail on `err.detail`.
  */
 export function apiErrorFromBody(body, status, fallback) {
   const detail = body?.detail
-  return new ApiError(detailToMessage(detail, fallback), status, typeof detail === 'object' ? detail : null)
+  return new ApiError(detailToMessage(detail, fallback), status, structuredDetail(detail))
 }
 
 export function isTransportFailure(err) {
@@ -127,8 +158,12 @@ export function createFetchSignal(timeoutMs = FETCH_TIMEOUT_MS) {
   }
 }
 
-export async function parseResponseError(response) {
-  let detail = response.statusText || `Request failed (${response.status})`
+/**
+ * Build an ApiError from a non-OK response. `fallback` is shown when the body
+ * has no usable `detail` (without one, the raw body or status text is).
+ */
+export async function parseResponseError(response, fallback = '') {
+  let detail = fallback || response.statusText || `Request failed (${response.status})`
   let structured = null
   try {
     const text = await response.text()
@@ -137,10 +172,10 @@ export async function parseResponseError(response) {
         const body = JSON.parse(text)
         if (body.detail != null) {
           detail = detailToMessage(body.detail, detail)
-          if (typeof body.detail === 'object') structured = body.detail
-        } else detail = text
+          structured = structuredDetail(body.detail)
+        } else if (!fallback) detail = text
       } catch {
-        detail = text
+        if (!fallback) detail = text
       }
     }
   } catch {
@@ -169,9 +204,9 @@ export async function apiFetch(url, options = {}) {
   }
 }
 
-export async function fetchJson(url, options = {}) {
+export async function fetchJson(url, options = {}, fallback = '') {
   const response = await apiFetch(url, options)
-  if (!response.ok) throw await parseResponseError(response)
+  if (!response.ok) throw await parseResponseError(response, fallback)
   if (response.status === 204) return null
   return response.json()
 }

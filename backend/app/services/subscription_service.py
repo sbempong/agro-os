@@ -159,6 +159,9 @@ def process_pre_checkout(db: Session, event: PaymentEvent) -> dict:
         return {"status": "ok", "message": "Pre-checkout webhook processed"}
 
     if not _amounts_match(checkout.amount, amount):
+        # Someone paid, so leave staff a record to refund from.
+        _record_event(db, event, processed=False, message="subscription amount mismatch")
+        db.commit()
         logger.warning(
             "Pre-checkout amount mismatch for %s: expected=%s received=%s",
             checkout.reference,

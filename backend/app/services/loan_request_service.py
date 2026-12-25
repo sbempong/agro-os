@@ -4,6 +4,7 @@ import math
 
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models.models import CooperativeMembership, Loan, LoanStatus
 
 
@@ -25,6 +26,14 @@ LOANS_NOT_IN_PLAN_MSG = (
 )
 
 
+def loan_limit_error(amount: float) -> str | None:
+    """Explain why an amount is over ``MAX_LOAN_AMOUNT``, if it is."""
+    limit = get_settings().max_loan_amount
+    if limit and amount > limit:
+        return f"Loans are limited to GHS {limit:.2f}."
+    return None
+
+
 def create_farmer_loan_request(
     *,
     membership: CooperativeMembership,
@@ -36,6 +45,10 @@ def create_farmer_loan_request(
     """Create one pending request for the phone-resolved cooperative member."""
     if not math.isfinite(amount) or amount <= 0:
         raise ValueError("Loan amount must be greater than zero.")
+
+    limit_error = loan_limit_error(amount)
+    if limit_error:
+        raise ValueError(limit_error)
 
     normalized_purpose = purpose.strip()
     if not normalized_purpose:

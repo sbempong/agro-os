@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { acceptInvite, changePassword, confirmPasswordReset, login, requestPasswordReset, signup, storeAuthSession, userFromLoginResponse, userFromSignupResponse, warmAuthBackend } from '../api/auth'
+import { PASSWORD_HINT, passwordProblem } from '../utils/password'
 import { Sprout, ArrowLeft, ArrowRight, Building2, Users, MapPin, Mail, Lock, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 
 // ---------------------------------------------------------------------------
@@ -28,7 +29,7 @@ function StepDots({ total, current }) {
 // ---------------------------------------------------------------------------
 // Styled input with icon
 // ---------------------------------------------------------------------------
-function Field({ id, label, icon: Icon, type = 'text', value, onChange, placeholder, required, rightEl }) {
+function Field({ id, label, icon: Icon, type = 'text', value, onChange, placeholder, required, rightEl, hint }) {
   const generatedId = useId()
   const fieldId = id || `auth-field-${generatedId.replace(/:/g, '')}`
 
@@ -52,6 +53,7 @@ function Field({ id, label, icon: Icon, type = 'text', value, onChange, placehol
           onChange={onChange}
           required={required}
           placeholder={placeholder}
+          aria-describedby={hint ? `${fieldId}-hint` : undefined}
           style={{
             width: '100%',
             padding: Icon ? '11px 12px 11px 38px' : '11px 12px',
@@ -74,6 +76,9 @@ function Field({ id, label, icon: Icon, type = 'text', value, onChange, placehol
           </div>
         )}
       </div>
+      {hint && (
+        <p id={`${fieldId}-hint`} style={{ margin: '6px 0 0', fontSize: 12, color: 'var(--muted)' }}>{hint}</p>
+      )}
     </div>
   )
 }
@@ -254,10 +259,17 @@ export default function AuthPage({ onAuth }) {
     setStep(1)
   }
 
+  // Same rule the API enforces, checked before sending.
+  const rejectPassword = (candidate) => {
+    const problem = passwordProblem(candidate)
+    setError(problem)
+    return Boolean(problem)
+  }
+
   // ── SIGNUP final submit ────────────────────────────────────────────────────
   const handleSignup = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(signupPassword)) return
     setLoading(true)
     try {
       const plan = subscriptionIntent?.plan || 'starter'
@@ -302,7 +314,7 @@ export default function AuthPage({ onAuth }) {
 
   const handleResetPassword = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(resetPassword)) return
     setLoading(true)
     try {
       const token = searchParams.get('token') || searchParams.get('reset')
@@ -318,7 +330,7 @@ export default function AuthPage({ onAuth }) {
 
   const handleAcceptInvite = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(invitePassword)) return
     setLoading(true)
     try {
       const token = searchParams.get('invite')
@@ -334,10 +346,10 @@ export default function AuthPage({ onAuth }) {
 
   const handleSetPassword = async (e) => {
     e.preventDefault()
-    setError(null)
+    if (rejectPassword(resetPassword)) return
     setLoading(true)
     try {
-      const changed = await changePassword(pendingLoginToken, resetPassword)
+      const changed = await changePassword(pendingLoginToken, resetPassword, password)
       storeAuthSession({ ...pendingLoginData, ...changed, access_token: changed?.access_token || pendingLoginToken })
       setError(null)
       completeAuth({ ...pendingLoginData, ...changed, access_token: changed?.access_token || pendingLoginToken })
@@ -613,6 +625,7 @@ export default function AuthPage({ onAuth }) {
                   icon={Lock}
                   type={showPw ? 'text' : 'password'}
                   value={resetPassword}
+                  hint={PASSWORD_HINT}
                   onChange={e => setResetPassword(e.target.value)}
                   placeholder="Enter your new password"
                   required
@@ -669,6 +682,7 @@ export default function AuthPage({ onAuth }) {
                   icon={Lock}
                   type={showPw ? 'text' : 'password'}
                   value={invitePassword}
+                  hint={PASSWORD_HINT}
                   onChange={e => setInvitePassword(e.target.value)}
                   placeholder="Create a strong password"
                   required
@@ -718,6 +732,7 @@ export default function AuthPage({ onAuth }) {
                   icon={Lock}
                   type={showPw ? 'text' : 'password'}
                   value={resetPassword}
+                  hint={PASSWORD_HINT}
                   onChange={e => setResetPassword(e.target.value)}
                   placeholder="Enter your new password"
                   required
@@ -954,6 +969,7 @@ export default function AuthPage({ onAuth }) {
                   icon={Lock}
                   type={showSignupPw ? 'text' : 'password'}
                   value={signupPassword}
+                  hint={PASSWORD_HINT}
                   onChange={e => setSignupPassword(e.target.value)}
                   placeholder="Create a strong password"
                   required

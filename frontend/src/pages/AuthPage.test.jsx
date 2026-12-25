@@ -6,14 +6,18 @@ import AuthPage from './AuthPage'
 
 const authMocks = vi.hoisted(() => ({
   signup: vi.fn(),
+  acceptInvite: vi.fn(),
+  confirmPasswordReset: vi.fn(),
+  changePassword: vi.fn(),
+  login: vi.fn(),
   warmAuthBackend: vi.fn(() => Promise.resolve()),
 }))
 
 vi.mock('../api/auth', () => ({
-  acceptInvite: vi.fn(),
-  changePassword: vi.fn(),
-  confirmPasswordReset: vi.fn(),
-  login: vi.fn(),
+  acceptInvite: authMocks.acceptInvite,
+  changePassword: authMocks.changePassword,
+  confirmPasswordReset: authMocks.confirmPasswordReset,
+  login: authMocks.login,
   requestPasswordReset: vi.fn(),
   signup: authMocks.signup,
   storeAuthToken: vi.fn(),
@@ -129,5 +133,63 @@ describe('AuthPage subscription signup', () => {
       organizationType: 'solo_farm',
       checkoutRef: 'sub_pre_solo123',
     })))
+  })
+})
+
+describe('AuthPage password rule', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+  })
+
+  function renderAt(path) {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <AuthPage onAuth={vi.fn()} />
+      </MemoryRouter>,
+    )
+  }
+
+  const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+  it.each([
+    ['/login?reset=tok', 'New password', /Reset password →/, authMocks.confirmPasswordReset],
+    ['/login?invite=tok', 'Password', /Activate account/, authMocks.acceptInvite],
+  ])('is shown and enforced at %s', async (path, label, button, submit) => {
+    renderAt(path)
+    screen.getByText('At least 8 characters.')
+
+    type(label, 'seven77')
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await screen.findByText('Password must be at least 8 characters long.')
+    expect(submit).not.toHaveBeenCalled()
+
+    type(label, 'é'.repeat(37))
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await screen.findByText(/at most 72 bytes/)
+    expect(submit).not.toHaveBeenCalled()
+
+    type(label, 'long-enough')
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(submit).toHaveBeenCalledWith('tok', 'long-enough'))
+  })
+
+  it('applies to a forced change but not to signing in', async () => {
+    authMocks.login.mockResolvedValue({ access_token: 'tok', password_change_required: true })
+    authMocks.changePassword.mockResolvedValue({ access_token: 'new' })
+    renderAt('/login')
+    type('Email address', 'staff@example.com')
+    type('Password', 'temp')
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+
+    await screen.findByText('Set your new password')
+    expect(authMocks.login).toHaveBeenCalledWith('staff@example.com', 'temp')
+    type('New password', 'short')
+    fireEvent.click(screen.getByRole('button', { name: /Set password/ }))
+    await screen.findByText('Password must be at least 8 characters long.')
+
+    type('New password', 'long-enough')
+    fireEvent.click(screen.getByRole('button', { name: /Set password/ }))
+    await waitFor(() => expect(authMocks.changePassword).toHaveBeenCalledWith('tok', 'long-enough', 'temp'))
   })
 })

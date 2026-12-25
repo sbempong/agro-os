@@ -145,6 +145,17 @@ async def run_dues_collect(
             },
         )
 
+    if result.get("outcome_unknown"):
+        # The prompt may have reached the payer, so keep the attempt open for a
+        # status check rather than failing it.
+        return _dues_collect_response(
+            tx,
+            {
+                "outcome": tx.customer_action,
+                "message": "Your payment is being confirmed. Check again shortly.",
+            },
+        )
+
     if result.get("provider_payment_ref") and result["provider_payment_ref"] != external_ref:
         ref_val = str(result["provider_payment_ref"]).lower()
         if ref_val not in ("all", "phoneno", "externalref", "senderid"):

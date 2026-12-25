@@ -38,6 +38,7 @@ from app.services.payment_normalization import normalize_moolre_payload
 from app.models.models import (
     CooperativeMembership as Farmer,
     PaymentWebhookEvent,
+    SettlementLine,
     Transaction,
     TransactionStatus,
     TransactionType,
@@ -47,13 +48,12 @@ from app.models.models import (
 from app.schemas.schemas import UssdSessionResponse
 from app.services.auth_service import get_current_user
 from app.services.communications_service import CommunicationsService
-from app.services.payment_service import process_payment_event
+from app.services.payment_service import find_transaction, process_payment_event
+from app.services.platform_fee_service import sweep_platform_fee
 from app.services.subscription_service import (
     is_subscription_reference,
     process_subscription_event,
 )
-from app.services.providers.factory import get_payment_provider, get_sms_provider
-from app.services.trust_score_service import TrustScoreService
 from app.adapters.moolre_ussd import handle_moolre_ussd as _handle_moolre_ussd
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 settings = get_settings()
+
+# Money coming in from a farmer. Only these earn a payment confirmation SMS and
+# a platform fee; payouts travel through the same webhook.
+_INBOUND_TYPES = (TransactionType.dues, TransactionType.repayment)
 
 
 # ---------------------------------------------------------------------------
@@ -118,22 +122,6 @@ def _record_webhook_event(
     return record
 
 
-def _find_transaction(db: Session, event: PaymentEvent) -> Transaction | None:
-    """Locate the ledger transaction for an event by our ref, then by the provider's id."""
-    for candidate in (event.external_ref, event.provider_transaction_id):
-        if not candidate:
-            continue
-        tx = (
-            db.query(Transaction)
-            .filter(Transaction.provider_payment_ref == candidate)
-            .with_for_update()
-            .first()
-        )
-        if tx:
-            return tx
-    return None
-
-
 def _process_payment_event(
     event: PaymentEvent,
     db: Session,
@@ -148,7 +136,7 @@ def _process_payment_event(
         return process_subscription_event(db, event)
 
     amount = float(event.amount or 0.0)
-    tx = _find_transaction(db, event)
+    tx = find_transaction(db, event)
 
     if not tx:
         _record_webhook_event(db, event=event, processed=False, message="reference not found")
@@ -159,7 +147,11 @@ def _process_payment_event(
         )
         return {"status": "ok", "message": "reference not found — acknowledged"}
 
-    if tx.amount and amount and abs(float(tx.amount) - amount) >= 0.01:
+    result = process_payment_event(event, db)
+    # We may have matched on the provider's id; quote our own reference if any.
+    reference = tx.provider_payment_ref or event.reference
+
+    if result["status"] == "amount_mismatch":
         _record_webhook_event(
             db, event=event, transaction=tx, processed=False, message="amount mismatch"
         )
@@ -169,12 +161,45 @@ def _process_payment_event(
         )
         return {"status": "ok", "transaction_id": tx.id, "message": "amount mismatch"}
 
-    # The ledger service looks transactions up by external_ref; if we matched on the
-    # provider's transaction id instead, align the event to the stored reference.
-    if event.external_ref != tx.provider_payment_ref:
-        event.external_ref = tx.provider_payment_ref
+    if result["status"] == "ignored":
+        # Not a final answer, so nothing was settled.
+        _record_webhook_event(
+            db, event=event, transaction=tx, processed=False, message=result["reason"]
+        )
+        return {
+            "status": "ok",
+            "transaction_id": tx.id,
+            "reference": reference,
+            "message": result["reason"],
+        }
 
-    result = process_payment_event(event, db)
+    if result["status"] == "processed" and tx.status == TransactionStatus.failed:
+        message = "Payment failure recorded"
+        _record_webhook_event(
+            db, event=event, transaction=tx, processed=True, message=message
+        )
+        logger.info("Payment failed: tx_id=%s farmer_id=%s", tx.id, tx.farmer_id)
+        return {
+            "status": "ok",
+            "transaction_id": tx.id,
+            "reference": reference,
+            "message": message,
+        }
+
+    if result["status"] == "processed" and tx.transaction_type not in _INBOUND_TYPES:
+        message = "Payout confirmed"
+        _record_webhook_event(
+            db, event=event, transaction=tx, processed=True, message=message
+        )
+        if tx.settlement_line_id:
+            background_tasks.add_task(_send_settlement_statement, tx.settlement_line_id)
+        logger.info("Payout confirmed: tx_id=%s farmer_id=%s", tx.id, tx.farmer_id)
+        return {
+            "status": "ok",
+            "transaction_id": tx.id,
+            "reference": reference,
+            "message": message,
+        }
 
     if result["status"] == "processed":
         _record_webhook_event(
@@ -184,7 +209,8 @@ def _process_payment_event(
             _post_payment_tasks,
             farmer_id=tx.farmer_id,
             amount=amount,
-            reference=event.reference,
+            reference=reference,
+            transaction_id=tx.id,
         )
         logger.info(
             "Payment confirmed: tx_id=%s farmer_id=%s amount=GHS%.2f",
@@ -195,36 +221,22 @@ def _process_payment_event(
         return {
             "status": "ok",
             "transaction_id": tx.id,
-            "reference": event.reference,
+            "reference": reference,
             "message": "Payment confirmed — Trust Score queued for update",
         }
-    if result["status"] == "duplicate":
-        _record_webhook_event(
-            db,
-            event=event,
-            transaction=tx,
-            processed=True,
-            message=f"transaction already {tx.status.value}",
-        )
-        return {
-            "status": "ok",
-            "transaction_id": tx.id,
-            "message": f"transaction already {tx.status.value}",
-        }
 
+    # Duplicate delivery: the transaction was already final.
     _record_webhook_event(
         db,
         event=event,
         transaction=tx,
         processed=True,
-        message=result.get("reason", "Payment processed"),
+        message=f"transaction already {tx.status.value}",
     )
-    logger.info("Payment processed: tx_id=%s ref=%s result=%s", tx.id, event.reference, result)
     return {
         "status": "ok",
         "transaction_id": tx.id,
-        "reference": event.reference,
-        "message": result.get("reason", "Payment processed"),
+        "message": f"transaction already {tx.status.value}",
     }
 
 
@@ -243,45 +255,51 @@ def _process_payment_payload(
 
 
 # ---------------------------------------------------------------------------
-# Background task: recalculate trust score + send confirmation SMS
+# Background tasks: confirmation SMS and platform fee
 # ---------------------------------------------------------------------------
 
 
-async def _post_payment_tasks(farmer_id: int, amount: float, reference: str) -> None:
+async def _send_settlement_statement(settlement_line_id: int) -> None:
+    """Text the farmer their settlement statement after a payout webhook."""
+    db_gen = get_db()
+    db = next(db_gen)
+    try:
+        line = db.get(SettlementLine, settlement_line_id)
+        if line:
+            await CommunicationsService().send_settlement_statement(
+                settlement=line.settlement_run, line=line, db=db
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "Settlement statement failed for line %s: %s", settlement_line_id, exc
+        )
+    finally:
+        db_gen.close()
+
+
+async def _post_payment_tasks(
+    farmer_id: int, amount: float, reference: str, transaction_id: int
+) -> None:
     """Runs asynchronously after a successful payment webhook."""
     db_gen = get_db()
     db = next(db_gen)
     try:
         try:
-            TrustScoreService.calculate_trust_score(farmer_id, db)
-            logger.info("Trust score recalculated for farmer %s", farmer_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Trust score recalculation failed for farmer %s: %s", farmer_id, exc)
-
-        try:
             farmer = db.query(Farmer).filter(Farmer.id == farmer_id).first()
             if farmer:
-                comms = CommunicationsService()
-                await comms.send_payment_confirmation(farmer, amount, reference, db)
-                
-                # Sweep platform fee (e.g., 2% of transaction)
-                # Only if the cooperative has a dedicated Moolre account
-                coop = farmer.cooperative
-                if coop and coop.wallet_account_id:
-                    fee_amount = round(amount * 0.02, 2)
-                    if fee_amount > 0:
-                        provider = get_payment_provider()
-                        # Transfer from Coop sub-wallet to Platform Master wallet
-                        await provider.internal_transfer(
-                            receiver_account=settings.moolre_account_number,
-                            amount=fee_amount,
-                            currency=coop.currency or "GHS",
-                            reference=f"Platform Fee for tx {reference}",
-                            from_account_number=coop.wallet_account_id
-                        )
-                        logger.info(f"Swept GHS {fee_amount} fee from coop {coop.id} to master wallet")
+                await CommunicationsService().send_payment_confirmation(
+                    farmer, amount, reference, db
+                )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Payment confirmation or fee sweep failed for farmer %s: %s", farmer_id, exc)
+            db.rollback()
+            logger.error("Payment confirmation failed for farmer %s: %s", farmer_id, exc)
+
+        try:
+            await sweep_platform_fee(db, transaction_id)
+        except Exception:
+            logger.exception(
+                "Platform fee sweep failed for transaction %s", transaction_id
+            )
     finally:
         db_gen.close()
 

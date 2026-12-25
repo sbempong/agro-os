@@ -14,6 +14,9 @@ class AnnouncementResponse(BaseModel):
     send_sms: bool
     created_by: int | None = None
     created_at: datetime
+    # Only when posting with send_sms: how many texts went out, and why not more.
+    sms_sent: int | None = None
+    sms_message: str | None = None
 
     class Config:
         from_attributes = True

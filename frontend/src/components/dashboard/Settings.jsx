@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { confirmDemoReset, previewDemoReset } from '../../api/admin'
-import { updateCooperative } from '../../api/cooperatives'
+import { provisionWallet, updateCooperative } from '../../api/cooperatives'
 import { formatTransportError } from '../../api/config'
 import BillingPanel from './BillingPanel'
 import OrganizationPanel from './OrganizationPanel'
@@ -29,7 +29,6 @@ export default function Settings({ cooperative, cooperativeId, loading, onRefres
     location: '',
     description: '',
     default_currency: 'GHS',
-    integration_account_number: ''
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
@@ -49,7 +48,6 @@ export default function Settings({ cooperative, cooperativeId, loading, onRefres
         location: cooperative.location || '',
         description: cooperative.description || '',
         default_currency: cooperative.currency || cooperative.default_currency || 'GHS',
-        integration_account_number: cooperative.wallet_account_id || ''
       })
     }
   }, [cooperative])
@@ -87,13 +85,27 @@ export default function Settings({ cooperative, cooperativeId, loading, onRefres
     setSuccessMsg(null)
 
     try {
-      const { default_currency, integration_account_number, ...rest } = form
+      const { default_currency, ...rest } = form
       await updateCooperative(cooperative.id, {
         ...rest,
         currency: default_currency,
-        wallet_account_id: integration_account_number,
       })
       setSuccessMsg('Settings updated successfully.')
+      if (onRefresh) onRefresh()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleCreateWallet = async () => {
+    setSaving(true)
+    setError(null)
+    setSuccessMsg(null)
+    try {
+      await provisionWallet(cooperative.id)
+      setSuccessMsg('Wallet created successfully.')
       if (onRefresh) onRefresh()
     } catch (err) {
       setError(err.message)
@@ -206,7 +218,7 @@ export default function Settings({ cooperative, cooperativeId, loading, onRefres
             {/* Financial Configuration */}
             <div>
               <h3 className="serif" style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>Financial Configuration</h3>
-              <p style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 16 }}>Enter your cooperative's dedicated Moolre sub-wallet account number. This account will receive all transaction splits and loan repayments.</p>
+              <p style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 16 }}>Your cooperative's dedicated Moolre sub-wallet receives all transaction splits and loan repayments. AgroOS sets the account number when the wallet is created.</p>
               
               <div className="settings-form-row" style={{ marginBottom: 16 }}>
                 <div style={{ flex: 1 }}>
@@ -218,7 +230,12 @@ export default function Settings({ cooperative, cooperativeId, loading, onRefres
                 </div>
                 <div style={{ flex: 2 }}>
                   <label htmlFor="settings-integration-account" style={labelStyle}>Moolre Account Number</label>
-                  <input id="settings-integration-account" style={inputStyle} type="text" value={form.integration_account_number} onChange={e => setForm({...form, integration_account_number: e.target.value})} placeholder="e.g. 1089700..." required disabled={saving}/>
+                  <input id="settings-integration-account" style={{ ...inputStyle, background: 'var(--background)' }} type="text" value={cooperative.wallet_account_id || 'Not created'} disabled readOnly />
+                  {!cooperative.wallet_account_id && (
+                    <button type="button" className="btn-lg" style={{ marginTop: 10, padding: '10px 20px', fontSize: 13 }} onClick={handleCreateWallet} disabled={saving}>
+                      Create wallet
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

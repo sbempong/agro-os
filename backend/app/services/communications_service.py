@@ -5,6 +5,7 @@ Wraps Moolre SMS sending with AgroOS-specific templates and
 persists all outbound messages to CommunicationLog.
 """
 
+import logging
 import uuid
 from datetime import date, datetime
 
@@ -21,7 +22,10 @@ from app.models.models import (
 from app.models.models import (
     CooperativeMembership as Farmer,
 )
+from app.services import entitlements
 from app.services.providers.base import SmsProvider
+
+logger = logging.getLogger(__name__)
 
 
 def _default_sms_provider():
@@ -30,6 +34,7 @@ def _default_sms_provider():
 
 
 NO_CONSENT_STATUS = "skipped_no_consent"
+NO_QUOTA_STATUS = "skipped_no_quota"
 NO_CONSENT_MESSAGE = "Member has not consented to SMS; message not sent."
 
 
@@ -46,6 +51,11 @@ class CommunicationsService:
     ``skipped_no_consent`` CommunicationLog row with zero recipients so the
     decision is auditable, and the method returns ``{"success": False,
     "skipped": True}``.
+
+    Messages a cooperative chooses to send (broadcasts, dues reminders,
+    announcements, task notices) come out of its monthly quota through
+    :meth:`_send_within_quota`. Messages about a payment or a loan never do, and
+    are never blocked by it.
     """
 
     def __init__(self, sms_provider: SmsProvider | None = None) -> None:
@@ -72,6 +82,20 @@ class CommunicationsService:
         )
         return {"success": False, "skipped": True, "message": NO_CONSENT_MESSAGE, "log_id": log.id}
 
+    async def _send_within_quota(
+        self, db: Session, cooperative_id: int, recipients: int, send
+    ) -> dict:
+        """Run ``send()`` once the messages are taken from the monthly quota.
+
+        Raises ``EntitlementError`` before sending when the quota is too small.
+        Messages are given back only when the provider definitely refused them.
+        """
+        entitlements.reserve_sms(db, cooperative_id, recipients)
+        result = await send()
+        if not result["success"] and not result.get("outcome_unknown"):
+            entitlements.release_sms(db, cooperative_id, recipients)
+        return result
+
     # ------------------------------------------------------------------
     # Public methods
     # ------------------------------------------------------------------
@@ -97,9 +121,11 @@ class CommunicationsService:
         if not has_sms_consent(farmer):
             return self._skip_no_consent(db=db, cooperative_id=farmer.cooperative_id, body=message, sent_by=sent_by)
 
-        result = await self.sms.send_sms(
-            recipient=farmer.phone,
-            message=message,
+        result = await self._send_within_quota(
+            db,
+            farmer.cooperative_id,
+            1,
+            lambda: self.sms.send_sms(recipient=farmer.phone, message=message),
         )
 
         log = self._log(
@@ -359,9 +385,12 @@ class CommunicationsService:
         if not farmers:
             return {"success": True, "recipients_count": 0, "message": "No active members found."}
 
-        result = await self.sms.send_bulk_sms(
-            recipients=[f.phone for f in farmers],
-            message=message,
+        phones = [f.phone for f in farmers]
+        result = await self._send_within_quota(
+            db,
+            cooperative_id,
+            len(phones),
+            lambda: self.sms.send_bulk_sms(recipients=phones, message=message),
         )
 
         log = self._log(
@@ -417,9 +446,12 @@ class CommunicationsService:
             f"Dial {ussd_code} and choose Pay Dues. - AgroOS"
         )
 
-        result = await self.sms.send_bulk_sms(
-            recipients=[f.phone for f in farmers],
-            message=common_message,
+        phones = [f.phone for f in farmers]
+        result = await self._send_within_quota(
+            db,
+            cooperative_id,
+            len(phones),
+            lambda: self.sms.send_bulk_sms(recipients=phones, message=common_message),
         )
 
         log = self._log(
@@ -440,6 +472,54 @@ class CommunicationsService:
             "log_id": log.id,
         }
 
+    async def send_notices(
+        self,
+        *,
+        recipients: list[str],
+        message: str,
+        db: Session,
+        cooperative_id: int,
+    ) -> dict:
+        """Text people about something that was already saved.
+
+        Never raises, because a missing SMS must not undo or fail the record it
+        is about. When the quota cannot cover everyone, nobody is texted and the
+        skipped send is logged.
+        """
+        if not recipients:
+            return {"sent": 0, "message": "Nobody to text."}
+        try:
+            entitlements.reserve_sms(db, cooperative_id, len(recipients))
+        except entitlements.EntitlementError as exc:
+            self._log(
+                db=db,
+                message_type=MessageType.sms,
+                cooperative_id=cooperative_id,
+                recipients_count=0,
+                body=message,
+                status=NO_QUOTA_STATUS,
+            )
+            return {"sent": 0, "message": exc.detail["message"]}
+        sent = refused = 0
+        for recipient in recipients:
+            try:
+                result = await self.send_single_sms(
+                    recipient=recipient,
+                    message=message,
+                    db=db,
+                    cooperative_id=cooperative_id,
+                )
+            except Exception:
+                logger.exception("SMS notice failed for cooperative %s", cooperative_id)
+                continue
+            if result["success"]:
+                sent += 1
+            elif not result.get("outcome_unknown"):
+                refused += 1
+        if refused:
+            entitlements.release_sms(db, cooperative_id, refused)
+        return {"sent": sent, "message": f"{sent} of {len(recipients)} SMS sent."}
+
     async def send_single_sms(
         self,
         recipient: str,
@@ -447,7 +527,7 @@ class CommunicationsService:
         db: Session | None = None,
         cooperative_id: int | None = None,
     ) -> dict:
-        """Send a single SMS without a farmer object."""
+        """Send a single SMS without a farmer object. Not counted in the quota."""
         result = await self.sms.send_sms(
             recipient=recipient,
             message=message,

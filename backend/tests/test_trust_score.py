@@ -1,6 +1,6 @@
 """Unit tests for TrustScoreService sub-score formulas"""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -116,11 +116,51 @@ def test_loan_repayment_all_repaid(session, seeded):
 
 def test_loan_repayment_none_repaid(session, seeded):
     for _ in range(2):
-        ln = Loan(farmer_id=seeded.id, amount=200, status=LoanStatus.disbursed)
+        ln = Loan(
+            farmer_id=seeded.id,
+            amount=200,
+            status=LoanStatus.disbursed,
+            expected_repayment_date=date.today() - timedelta(days=1),
+        )
         session.add(ln)
     session.flush()
     score = TrustScoreService._loan_repayment(seeded.id, session)
     assert score == 0.0
+
+
+@pytest.mark.parametrize("due_in_days", [0, 30, None])
+def test_loan_not_yet_due_does_not_change_the_score(session, seeded, due_in_days):
+    due = None if due_in_days is None else date.today() + timedelta(days=due_in_days)
+    session.add(
+        Loan(
+            farmer_id=seeded.id,
+            amount=200,
+            status=LoanStatus.disbursed,
+            expected_repayment_date=due,
+        )
+    )
+    session.flush()
+    assert TrustScoreService._loan_repayment(seeded.id, session) == 75.0
+
+    session.add(Loan(farmer_id=seeded.id, amount=200, status=LoanStatus.repaid))
+    session.flush()
+    assert TrustScoreService._loan_repayment(seeded.id, session) == 100.0
+
+
+def test_loan_repayment_weighs_repaid_against_overdue(session, seeded):
+    session.add_all(
+        [
+            Loan(farmer_id=seeded.id, amount=200, status=LoanStatus.repaid),
+            Loan(
+                farmer_id=seeded.id,
+                amount=200,
+                status=LoanStatus.disbursed,
+                expected_repayment_date=date.today() - timedelta(days=5),
+            ),
+        ]
+    )
+    session.flush()
+    assert TrustScoreService._loan_repayment(seeded.id, session) == 50.0
 
 
 # ---------------------------------------------------------------------------

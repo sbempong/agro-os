@@ -1,14 +1,35 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
 
 from app.auth.roles import RoleLiteral
+from app.services.auth_service import BCRYPT_MAX_BYTES, normalize_email
+
+MIN_PASSWORD_LENGTH = 8
+
+
+def _validate_new_password(password: str) -> str:
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.")
+    if len(password.encode("utf-8")) > BCRYPT_MAX_BYTES:
+        raise ValueError(
+            f"Password must be at most {BCRYPT_MAX_BYTES} bytes long "
+            "(accented letters and emoji count as more than one)."
+        )
+    return password
+
+
+# For every field that sets a password. Never use it on login: accounts that
+# predate the rule must still be able to sign in.
+NewPassword = Annotated[str, AfterValidator(_validate_new_password)]
+# For every field that stores an email. Lookups go through find_user_by_email.
+NormalizedEmail = Annotated[EmailStr, AfterValidator(normalize_email)]
 
 
 class UserCreate(BaseModel):
-    email: EmailStr
-    password: str
+    email: NormalizedEmail
+    password: NewPassword
     role: RoleLiteral = "finance_officer"
 
 class UserLogin(BaseModel):
@@ -67,8 +88,8 @@ class LogoutRequest(BaseModel):
 
 class SignupRequest(BaseModel):
     """Combined cooperative + user registration in one step."""
-    email: EmailStr
-    password: str
+    email: NormalizedEmail
+    password: NewPassword
     cooperative_name: str
     location: Optional[str] = None
     member_count: Optional[int] = None  # stored as cooperative description hint
@@ -96,15 +117,17 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetConfirm(BaseModel):
     reset_token: str
-    new_password: str
+    new_password: NewPassword
 
 
 class PasswordChangeRequest(BaseModel):
-    new_password: str
+    new_password: NewPassword
+    # Required unless the account is on a forced first password change.
+    current_password: str | None = None
 
 
 class InviteUserRequest(BaseModel):
-    email: str
+    email: NormalizedEmail
     role: RoleLiteral
 
 
@@ -143,4 +166,4 @@ class RoleCatalogue(BaseModel):
 
 class AcceptInviteRequest(BaseModel):
     invite_token: str
-    password: str
+    password: NewPassword

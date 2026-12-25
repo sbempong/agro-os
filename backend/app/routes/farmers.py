@@ -31,10 +31,39 @@ from app.services.auth_service import (
     get_current_user,
     require_roles,
 )
+from app.services.membership_service import belongs_to_other_cooperative
 from app.services.trust_score_service import TrustScoreService
 from app.utils.phone import normalize_ghana_phone
 
 router = APIRouter(prefix="/farmers", tags=["farmers"])
+
+
+def _reject_shared_identity_change(
+    membership: CooperativeMembership, updates: FarmerUpdate, db: Session
+) -> None:
+    """Block edits to identity fields that another cooperative also uses.
+
+    The dashboard submits every field on save, so unchanged values are allowed.
+    """
+    farmer = membership.farmer
+    changed = [
+        field
+        for field in ("name", "email", "location")
+        if (value := getattr(updates, field)) is not None
+        and (value or None) != (getattr(farmer, field) or None)
+    ]
+    if updates.phone and normalize_ghana_phone(updates.phone) != normalize_ghana_phone(
+        farmer.phone
+    ):
+        changed.append("phone")
+    if changed and belongs_to_other_cooperative(membership, db):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot change {', '.join(changed)}: this member also belongs to "
+                "another cooperative that uses the same details. Contact AgroOS support."
+            ),
+        )
 
 
 def _get_farmer_or_404(
@@ -213,6 +242,13 @@ def update_farmer(
 ):
     """Partial-update farmer profile."""
     membership = _get_farmer_or_404(farmer_id, db, current_user)
+    _reject_shared_identity_change(membership, updates, db)
+
+    if (
+        updates.membership_status == MembershipStatus.active
+        and membership.membership_status != MembershipStatus.active
+    ):
+        entitlements.assert_within_limit(db, membership.cooperative, "max_members")
 
     if updates.phone:
         normalized_phone = normalize_ghana_phone(updates.phone)
