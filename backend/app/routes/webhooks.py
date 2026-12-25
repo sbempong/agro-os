@@ -48,13 +48,12 @@ from app.models.models import (
 from app.schemas.schemas import UssdSessionResponse
 from app.services.auth_service import get_current_user
 from app.services.communications_service import CommunicationsService
-from app.services.payment_service import process_payment_event
+from app.services.payment_service import find_transaction, process_payment_event
 from app.services.subscription_service import (
     is_subscription_reference,
     process_subscription_event,
 )
-from app.services.providers.factory import get_payment_provider, get_sms_provider
-from app.services.trust_score_service import TrustScoreService
+from app.services.providers.factory import get_payment_provider
 from app.adapters.moolre_ussd import handle_moolre_ussd as _handle_moolre_ussd
 
 logger = logging.getLogger(__name__)
@@ -123,22 +122,6 @@ def _record_webhook_event(
     return record
 
 
-def _find_transaction(db: Session, event: PaymentEvent) -> Transaction | None:
-    """Locate the ledger transaction for an event by our ref, then by the provider's id."""
-    for candidate in (event.external_ref, event.provider_transaction_id):
-        if not candidate:
-            continue
-        tx = (
-            db.query(Transaction)
-            .filter(Transaction.provider_payment_ref == candidate)
-            .with_for_update()
-            .first()
-        )
-        if tx:
-            return tx
-    return None
-
-
 def _process_payment_event(
     event: PaymentEvent,
     db: Session,
@@ -153,7 +136,7 @@ def _process_payment_event(
         return process_subscription_event(db, event)
 
     amount = float(event.amount or 0.0)
-    tx = _find_transaction(db, event)
+    tx = find_transaction(db, event)
 
     if not tx:
         _record_webhook_event(db, event=event, processed=False, message="reference not found")
@@ -164,7 +147,11 @@ def _process_payment_event(
         )
         return {"status": "ok", "message": "reference not found — acknowledged"}
 
-    if tx.amount and amount and abs(float(tx.amount) - amount) >= 0.01:
+    result = process_payment_event(event, db)
+    # We may have matched on the provider's id; quote our own reference if any.
+    reference = tx.provider_payment_ref or event.reference
+
+    if result["status"] == "amount_mismatch":
         _record_webhook_event(
             db, event=event, transaction=tx, processed=False, message="amount mismatch"
         )
@@ -174,12 +161,17 @@ def _process_payment_event(
         )
         return {"status": "ok", "transaction_id": tx.id, "message": "amount mismatch"}
 
-    # The ledger service looks transactions up by external_ref; if we matched on the
-    # provider's transaction id instead, align the event to the stored reference.
-    if event.external_ref != tx.provider_payment_ref:
-        event.external_ref = tx.provider_payment_ref
-
-    result = process_payment_event(event, db)
+    if result["status"] == "ignored":
+        # Not a final answer, so nothing was settled.
+        _record_webhook_event(
+            db, event=event, transaction=tx, processed=False, message=result["reason"]
+        )
+        return {
+            "status": "ok",
+            "transaction_id": tx.id,
+            "reference": reference,
+            "message": result["reason"],
+        }
 
     if result["status"] == "processed" and tx.status == TransactionStatus.failed:
         message = "Payment failure recorded"
@@ -190,7 +182,7 @@ def _process_payment_event(
         return {
             "status": "ok",
             "transaction_id": tx.id,
-            "reference": event.reference,
+            "reference": reference,
             "message": message,
         }
 
@@ -205,7 +197,7 @@ def _process_payment_event(
         return {
             "status": "ok",
             "transaction_id": tx.id,
-            "reference": event.reference,
+            "reference": reference,
             "message": message,
         }
 
@@ -217,7 +209,7 @@ def _process_payment_event(
             _post_payment_tasks,
             farmer_id=tx.farmer_id,
             amount=amount,
-            reference=event.reference,
+            reference=reference,
         )
         logger.info(
             "Payment confirmed: tx_id=%s farmer_id=%s amount=GHS%.2f",
@@ -228,36 +220,22 @@ def _process_payment_event(
         return {
             "status": "ok",
             "transaction_id": tx.id,
-            "reference": event.reference,
+            "reference": reference,
             "message": "Payment confirmed — Trust Score queued for update",
         }
-    if result["status"] == "duplicate":
-        _record_webhook_event(
-            db,
-            event=event,
-            transaction=tx,
-            processed=True,
-            message=f"transaction already {tx.status.value}",
-        )
-        return {
-            "status": "ok",
-            "transaction_id": tx.id,
-            "message": f"transaction already {tx.status.value}",
-        }
 
+    # Duplicate delivery: the transaction was already final.
     _record_webhook_event(
         db,
         event=event,
         transaction=tx,
         processed=True,
-        message=result.get("reason", "Payment processed"),
+        message=f"transaction already {tx.status.value}",
     )
-    logger.info("Payment processed: tx_id=%s ref=%s result=%s", tx.id, event.reference, result)
     return {
         "status": "ok",
         "transaction_id": tx.id,
-        "reference": event.reference,
-        "message": result.get("reason", "Payment processed"),
+        "message": f"transaction already {tx.status.value}",
     }
 
 
@@ -276,7 +254,7 @@ def _process_payment_payload(
 
 
 # ---------------------------------------------------------------------------
-# Background task: recalculate trust score + send confirmation SMS
+# Background tasks: confirmation SMS and platform fee
 # ---------------------------------------------------------------------------
 
 
@@ -303,12 +281,6 @@ async def _post_payment_tasks(farmer_id: int, amount: float, reference: str) -> 
     db_gen = get_db()
     db = next(db_gen)
     try:
-        try:
-            TrustScoreService.calculate_trust_score(farmer_id, db)
-            logger.info("Trust score recalculated for farmer %s", farmer_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Trust score recalculation failed for farmer %s: %s", farmer_id, exc)
-
         try:
             farmer = db.query(Farmer).filter(Farmer.id == farmer_id).first()
             if farmer:

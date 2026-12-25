@@ -77,6 +77,8 @@ backend/
 │   │   ├── dues_service.py
 │   │   ├── loan_workflow.py     # Approval state changes
 │   │   ├── loan_ledger.py       # Shared loan/transaction helpers + reference formats
+│   │   ├── transaction_finalizer.py      # Applies provider outcomes to the ledger
+│   │   ├── settlement_ledger.py          # Settlement line completion and rollups
 │   │   ├── loan_disbursement_service.py  # Payout initiate/reconcile (HTTP + USSD)
 │   │   ├── loan_repayment_service.py     # Collection start/OTP resume/finalize (HTTP + USSD)
 │   │   └── ...                  # Other domain services
@@ -160,11 +162,45 @@ PaymentEvent (domain object)
        ▼
 payment_service.process_payment_event(event)
        │
-       ├─ Look up Transaction by provider_payment_ref
-       ├─ Update transaction status
-       ├─ Trigger Trust Score recalculation
-       └─ Run background tasks (SMS, notifications)
+       ├─ Look up Transaction by our reference, then by the provider's id
+       └─ transaction_finalizer.finalize_transaction()
+              Locks the transaction and its loan or settlement, checks the amount,
+              updates all of them once, then recalculates the Trust Score
+       │
+       ▼
+Background tasks (confirmation SMS, platform fee)
 ```
+
+### Settling a transaction
+
+`backend/app/services/transaction_finalizer.py` is the only code that turns a
+provider answer into a ledger change. The webhook, the status checks and the
+request that started the payment all call it.
+
+- **Only a definite answer changes anything.** A timeout or an unknown status
+  leaves the transaction `pending`. A payout is sent again, with a new
+  reference, only after the provider says the previous attempt failed.
+- **A success must carry the expected amount.** Otherwise nothing changes and
+  the webhook is stored unprocessed as `amount mismatch`.
+- **A late success still counts.** A payment confirmed after it expired or was
+  recorded as failed becomes `completed`, with a `payment.late_success` audit
+  entry.
+- **Money that does not fit is kept visible.** If a loan was already repaid, or
+  a payout went out twice, the transaction is still completed and a
+  `payment.needs_review` audit entry says what to look at.
+
+| Outgoing payment column | Holds |
+|---|---|
+| `provider_payment_ref` | Our reference, sent with the transfer |
+| `provider_transfer_ref` | The provider's id. Older loan payouts kept our reference here, and lookups still accept it |
+
+### Loans deducted from a settlement
+
+A loan is deducted by one unpaid settlement line at a time. Before a payout the
+loans are locked and checked again. If one no longer needs the deduction, the
+money is added back to the member's line and the settlement returns to `draft`
+for a new approval. Lines fully consumed by deductions are completed by
+`disburse` without a transfer.
 
 Every downstream consumer (ledger, subscriptions, dues, loans) receives the
 `PaymentEvent` only. Route handlers and domain services must not read
@@ -183,7 +219,7 @@ class PaymentEvent:
     external_ref: str                  # our reference echoed back by the provider
     amount: float | None
     currency: str                      # "GHS"
-    status: str                        # "success", "failed", "pending"
+    status: str                        # "success", "failed", "pending", "unknown"
     payer_phone: str | None
     provider_transaction_id: str | None
     signature_valid: bool
