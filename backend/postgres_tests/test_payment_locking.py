@@ -30,7 +30,7 @@ from app.models.models import (
     TransactionStatus,
     TransactionType,
 )
-from app.schemas.schemas import SettlementCalculate
+from app.schemas.market import SettlementCalculate
 from app.services.settlement_service import SettlementService
 from app.services.transaction_finalizer import finalize_transaction
 
