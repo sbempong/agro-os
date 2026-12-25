@@ -1,22 +1,29 @@
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { clearAuthSession, fetchCurrentUser, getAuthToken, getAuthUser, getRefreshToken, isAuthTokenUsable, logoutSession, refreshAccessToken, storeAuthUser, userFromAuthToken, userFromMeResponse } from './api/auth'
 import { isTransportFailure } from './api/config'
 import Navbar from './components/Navbar'
 import { pageKeyFromPath } from './constants/routes'
-import HomePage from './pages/HomePage'
-import SolutionsPage from './pages/SolutionsPage'
-import FeaturesPage from './pages/FeaturesPage'
-import PricingPage from './pages/PricingPage'
-import BookDemoPage from './pages/BookDemoPage'
-import CompliancePage from './pages/CompliancePage'
-import InvestorRelationsPage from './pages/InvestorRelationsPage'
-import DashboardPage from './pages/DashboardPage'
 import { DashboardGateSkeleton } from './components/dashboard/DashboardSkeleton'
-import AuthPage from './pages/AuthPage'
-import SubscriptionPage from './pages/SubscriptionPage'
 import { PageMotion } from './components/Motion'
+import { lazyPage, PageLoadBoundary } from './components/lazyPage'
+
+const HomePage = lazyPage(() => import('./pages/HomePage'))
+const SolutionsPage = lazyPage(() => import('./pages/SolutionsPage'))
+const FeaturesPage = lazyPage(() => import('./pages/FeaturesPage'))
+const PricingPage = lazyPage(() => import('./pages/PricingPage'))
+const BookDemoPage = lazyPage(() => import('./pages/BookDemoPage'))
+const CompliancePage = lazyPage(() => import('./pages/CompliancePage'))
+const InvestorRelationsPage = lazyPage(() => import('./pages/InvestorRelationsPage'))
+const DashboardPage = lazyPage(() => import('./pages/DashboardPage'))
+const AuthPage = lazyPage(() => import('./pages/AuthPage'))
+const SubscriptionPage = lazyPage(() => import('./pages/SubscriptionPage'))
+
+function PageFallback({ pageKey }) {
+  if (pageKey === 'dashboard') return <DashboardGateSkeleton />
+  return <div role="status" aria-label="Loading page" style={{ minHeight: '80vh' }} />
+}
 
 function safeNextPath(next) {
   if (!next || !next.startsWith('/') || next.startsWith('//')) return '/dashboard'
@@ -29,10 +36,15 @@ function ScrollToHash() {
   useEffect(() => {
     if (!hash) return undefined
     const id = hash.slice(1)
-    const timer = window.setTimeout(() => {
-      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    // The page's code may still be downloading, so wait for the target to appear.
+    let attempts = 0
+    const timer = window.setInterval(() => {
+      const target = document.getElementById(id)
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      attempts += 1
+      if (target || attempts >= 100) window.clearInterval(timer)
     }, 80)
-    return () => window.clearTimeout(timer)
+    return () => window.clearInterval(timer)
   }, [hash, pathname])
 
   return null
@@ -72,20 +84,24 @@ function AppShell({ user, authReady, onAuth, onLogout }) {
       {showNavbar && <Navbar isAuthenticated={Boolean(user)} onLogout={onLogout} />}
       <AnimatePresence mode="wait" initial={false}>
         <PageMotion key={pageKey} pageKey={pageKey} className={`page-motion--${pageKey}`}>
-          <Routes location={location}>
-            <Route path="/" element={<HomePage user={user} />} />
-            <Route path="/solutions" element={<SolutionsPage user={user} />} />
-            <Route path="/features" element={<FeaturesPage user={user} />} />
-            <Route path="/pricing" element={<PricingPage />} />
-            <Route path="/subscribe/:plan" element={<SubscriptionPage />} />
-            <Route path="/book-demo" element={<BookDemoPage />} />
-            <Route path="/compliance" element={<CompliancePage />} />
-            <Route path="/investors" element={<InvestorRelationsPage />} />
-            <Route path="/login" element={<AuthPage onAuth={onAuth} />} />
-            <Route path="/dashboard" element={<DashboardGate user={user} authReady={authReady} onLogout={onLogout} />} />
-            <Route path="/dashboard/:section" element={<DashboardGate user={user} authReady={authReady} onLogout={onLogout} />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <PageLoadBoundary>
+            <Suspense fallback={<PageFallback pageKey={pageKey} />}>
+              <Routes location={location}>
+                <Route path="/" element={<HomePage user={user} />} />
+                <Route path="/solutions" element={<SolutionsPage user={user} />} />
+                <Route path="/features" element={<FeaturesPage user={user} />} />
+                <Route path="/pricing" element={<PricingPage />} />
+                <Route path="/subscribe/:plan" element={<SubscriptionPage />} />
+                <Route path="/book-demo" element={<BookDemoPage />} />
+                <Route path="/compliance" element={<CompliancePage />} />
+                <Route path="/investors" element={<InvestorRelationsPage />} />
+                <Route path="/login" element={<AuthPage onAuth={onAuth} />} />
+                <Route path="/dashboard" element={<DashboardGate user={user} authReady={authReady} onLogout={onLogout} />} />
+                <Route path="/dashboard/:section" element={<DashboardGate user={user} authReady={authReady} onLogout={onLogout} />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </PageLoadBoundary>
         </PageMotion>
       </AnimatePresence>
     </div>
