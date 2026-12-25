@@ -112,7 +112,7 @@ def create_farmer(
         farmer = Farmer(
             name=farmer_in.name,
             phone=normalized_phone,
-            email=farmer_in.email,
+            email=(farmer_in.email or "").strip() or None,
             location=farmer_in.location,
         )
         db.add(farmer)
@@ -267,7 +267,9 @@ def update_farmer(
     values = updates.model_dump(exclude_none=True, exclude={"phone", "cooperative_id"})
     for field in ("name", "email", "location"):
         if field in values:
-            setattr(membership.farmer, field, values[field])
+            # The dashboard sends "" for a blank email, and emails are unique.
+            value = values[field].strip()
+            setattr(membership.farmer, field, value if field == "name" else value or None)
     for field in (
         "crop_type",
         "acreage",

@@ -322,8 +322,9 @@ AgroOS has adopted **API-only tenancy** (decision record:
 3. `require_cooperative_scope()` fails closed (403) if scope cannot be resolved
 4. The browser never holds database credentials or a DB SDK (guarded by
    `frontend/src/security/noDirectDatabaseAccess.test.js`)
-5. Database RLS is **not** deployed or relied on; the backend connects with an
-   owner-level role that would bypass it anyway
+5. RLS is on for every table with **no policies** (migration 026), which only
+   closes Supabase's own REST API. The backend connects with an owner-level role
+   that bypasses it, so tenant isolation does not rely on it
 
 The SQL under `supabase/migrations/*_rls_policies.sql` is reference material for a
 possible future defense-in-depth layer; prerequisites are listed in the decision record.

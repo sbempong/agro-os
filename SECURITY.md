@@ -105,8 +105,10 @@ unset. Development and test environments may omit these secrets.
 ## Tenant Isolation
 
 **Decision: API-only tenancy.** Cross-cooperative isolation is enforced solely
-by the FastAPI layer; database row-level security (RLS) is *not* deployed and
-is not relied on. The full decision record, requirements table, and threat
+by the FastAPI layer; no row-level security (RLS) policies are deployed or
+relied on. RLS is switched on with no policies (migration 026) only so that
+Supabase's own REST API serves nothing; the backend owns the tables and is
+exempt. The full decision record, requirements table, and threat
 model live in
 [docs/architecture/tenancy-decision.md](docs/architecture/tenancy-decision.md).
 

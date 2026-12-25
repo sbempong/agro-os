@@ -1,10 +1,11 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import Column, Date, DateTime, Enum, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Column, Date, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.database.db import Base
+from app.database.types import MONEY
 
 
 class WorkerRole(str, enum.Enum):
@@ -24,7 +25,7 @@ class Worker(Base):
     cooperative_id = Column(Integer, ForeignKey("cooperatives.id"), nullable=False, index=True)
     name = Column(String, nullable=False)
     phone = Column(String, nullable=False, index=True)
-    wage_rate = Column(Float, default=0.0)
+    wage_rate = Column(MONEY, default=0.0)
     role = Column(Enum(WorkerRole), default=WorkerRole.worker)
     status = Column(Enum(WorkerStatus), default=WorkerStatus.active)
     hire_date = Column(Date, nullable=True)
