@@ -522,7 +522,12 @@ class SettlementService:
                 .with_for_update()
                 .one()
             )
-            if result.get("success"):
+            if tx.status != TransactionStatus.pending:
+                # The webhook already recorded the final result; keep it.
+                tx.provider_transfer_ref = tx.provider_transfer_ref or result.get(
+                    "provider_transfer_ref"
+                )
+            elif result.get("success"):
                 tx.provider_transfer_ref = (
                     result.get("provider_transfer_ref") or tx.provider_payment_ref
                 )
@@ -541,6 +546,100 @@ class SettlementService:
             batch,
             [line.id for line, _ in transactions],
         )
+
+    @staticmethod
+    def apply_payout_result(
+        db: Session, tx: Transaction, *, succeeded: bool
+    ) -> SettlementLine:
+        """Apply a provider's final payout result to the transaction and its line.
+
+        Shared by the payment webhook and ``reconcile`` so both leave the same
+        state behind. The caller commits and refreshes the rollups.
+        """
+        line = (
+            db.query(SettlementLine)
+            .filter(SettlementLine.id == tx.settlement_line_id)
+            .with_for_update()
+            .one()
+        )
+        if not succeeded:
+            tx.status = TransactionStatus.failed
+            line.status = SettlementLineStatus.failed
+            line.last_error = "Provider marked transfer failed"
+            return line
+
+        tx.status = TransactionStatus.completed
+        line.status = SettlementLineStatus.paid
+        line.paid_at = datetime.utcnow()
+        line.last_error = None
+        loan_deductions = (
+            db.query(SettlementDeduction)
+            .filter(
+                SettlementDeduction.settlement_line_id == line.id,
+                SettlementDeduction.deduction_type == SettlementDeductionType.loan,
+                SettlementDeduction.loan_id.is_not(None),
+            )
+            .all()
+        )
+        for deduction in loan_deductions:
+            loan = (
+                db.query(Loan)
+                .filter(
+                    Loan.id == deduction.loan_id,
+                    Loan.status == LoanStatus.disbursed,
+                )
+                .with_for_update()
+                .first()
+            )
+            if loan and money(deduction.amount) == money(loan.amount):
+                loan.status = LoanStatus.repaid
+                loan.repaid_at = datetime.utcnow()
+        return line
+
+    @staticmethod
+    def finalize_payout(db: Session, tx: Transaction, *, succeeded: bool) -> None:
+        """Apply a final payout result, update the rollups and commit."""
+        line = SettlementService.apply_payout_result(db, tx, succeeded=succeeded)
+        db.flush()
+        if tx.disbursement_batch_id:
+            SettlementService._refresh_rollups(
+                db, line.settlement_run_id, tx.disbursement_batch_id
+            )
+        else:
+            db.commit()
+
+    @staticmethod
+    def _repair_unsynced_lines(db: Session, settlement_id: int) -> list[int]:
+        """Finish lines left processing although their latest payout is final.
+
+        Webhooks used to complete the transaction without updating the line.
+        """
+        repaired: list[int] = []
+        lines = (
+            db.query(SettlementLine)
+            .filter(
+                SettlementLine.settlement_run_id == settlement_id,
+                SettlementLine.status == SettlementLineStatus.processing,
+            )
+            .order_by(SettlementLine.id)
+            .all()
+        )
+        for line in lines:
+            # Only the latest attempt counts: a retried line has older failures.
+            tx = (
+                db.query(Transaction)
+                .filter(Transaction.settlement_line_id == line.id)
+                .order_by(Transaction.id.desc())
+                .with_for_update()
+                .first()
+            )
+            if tx is None or tx.status == TransactionStatus.pending:
+                continue
+            SettlementService.finalize_payout(
+                db, tx, succeeded=tx.status == TransactionStatus.completed
+            )
+            repaired.append(line.id)
+        return repaired
 
     @staticmethod
     def _refresh_rollups(
@@ -567,6 +666,13 @@ class SettlementService:
         if statuses == {SettlementLineStatus.paid}:
             settlement.status = SettlementStatus.completed
             settlement.completed_at = datetime.utcnow()
+            sale = (
+                db.query(ProduceSale)
+                .filter(ProduceSale.id == settlement.sale_id)
+                .with_for_update()
+                .one()
+            )
+            sale.status = ProduceSaleStatus.settled
         elif SettlementLineStatus.failed in statuses:
             settlement.status = SettlementStatus.partially_paid
         else:
@@ -598,6 +704,7 @@ class SettlementService:
         actor,
     ) -> tuple[SettlementRun, list[int]]:
         settlement = SettlementService.load(db, settlement_id, cooperative_id)
+        reconciled = SettlementService._repair_unsynced_lines(db, settlement.id)
         pending = (
             db.query(Transaction)
             .join(SettlementLine, Transaction.settlement_line_id == SettlementLine.id)
@@ -608,13 +715,14 @@ class SettlementService:
             .order_by(Transaction.id)
             .all()
         )
-        if not pending:
+        if not pending and not reconciled:
             return settlement, []
-        provider = get_payment_provider()
-        account_number, wallet_error = await provider.resolve_verified_account(None)
-        if wallet_error:
-            raise HTTPException(status_code=502, detail=wallet_error)
-        reconciled: list[int] = []
+        account_number = None
+        if pending:
+            provider = get_payment_provider()
+            account_number, wallet_error = await provider.resolve_verified_account(None)
+            if wallet_error:
+                raise HTTPException(status_code=502, detail=wallet_error)
         batch_ids: set[int] = set()
         for pending_tx in pending:
             result = await provider.transfer_status(
@@ -645,38 +753,10 @@ class SettlementService:
                 if provider_amount != money(tx.amount):
                     line.last_error = "Provider amount mismatch"
                     continue
-                tx.status = TransactionStatus.completed
-                line.status = SettlementLineStatus.paid
-                line.paid_at = datetime.utcnow()
-                line.last_error = None
-                loan_deductions = (
-                    db.query(SettlementDeduction)
-                    .filter(
-                        SettlementDeduction.settlement_line_id == line.id,
-                        SettlementDeduction.deduction_type
-                        == SettlementDeductionType.loan,
-                        SettlementDeduction.loan_id.is_not(None),
-                    )
-                    .all()
-                )
-                for deduction in loan_deductions:
-                    loan = (
-                        db.query(Loan)
-                        .filter(
-                            Loan.id == deduction.loan_id,
-                            Loan.status == LoanStatus.disbursed,
-                        )
-                        .with_for_update()
-                        .first()
-                    )
-                    if loan and money(deduction.amount) == money(loan.amount):
-                        loan.status = LoanStatus.repaid
-                        loan.repaid_at = datetime.utcnow()
+                SettlementService.apply_payout_result(db, tx, succeeded=True)
                 reconciled.append(line.id)
             elif result.get("status") == "failed":
-                tx.status = TransactionStatus.failed
-                line.status = SettlementLineStatus.failed
-                line.last_error = "Provider marked transfer failed"
+                SettlementService.apply_payout_result(db, tx, succeeded=False)
                 reconciled.append(line.id)
             if tx.disbursement_batch_id:
                 batch_ids.add(tx.disbursement_batch_id)

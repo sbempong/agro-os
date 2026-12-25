@@ -38,6 +38,7 @@ from app.services.payment_normalization import normalize_moolre_payload
 from app.models.models import (
     CooperativeMembership as Farmer,
     PaymentWebhookEvent,
+    SettlementLine,
     Transaction,
     TransactionStatus,
     TransactionType,
@@ -61,6 +62,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 settings = get_settings()
+
+# Money coming in from a farmer. Only these earn a payment confirmation SMS and
+# a platform fee; payouts travel through the same webhook.
+_INBOUND_TYPES = (TransactionType.dues, TransactionType.repayment)
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +181,34 @@ def _process_payment_event(
 
     result = process_payment_event(event, db)
 
+    if result["status"] == "processed" and tx.status == TransactionStatus.failed:
+        message = "Payment failure recorded"
+        _record_webhook_event(
+            db, event=event, transaction=tx, processed=True, message=message
+        )
+        logger.info("Payment failed: tx_id=%s farmer_id=%s", tx.id, tx.farmer_id)
+        return {
+            "status": "ok",
+            "transaction_id": tx.id,
+            "reference": event.reference,
+            "message": message,
+        }
+
+    if result["status"] == "processed" and tx.transaction_type not in _INBOUND_TYPES:
+        message = "Payout confirmed"
+        _record_webhook_event(
+            db, event=event, transaction=tx, processed=True, message=message
+        )
+        if tx.settlement_line_id:
+            background_tasks.add_task(_send_settlement_statement, tx.settlement_line_id)
+        logger.info("Payout confirmed: tx_id=%s farmer_id=%s", tx.id, tx.farmer_id)
+        return {
+            "status": "ok",
+            "transaction_id": tx.id,
+            "reference": event.reference,
+            "message": message,
+        }
+
     if result["status"] == "processed":
         _record_webhook_event(
             db, event=event, transaction=tx, processed=True, message="Payment confirmed"
@@ -245,6 +278,24 @@ def _process_payment_payload(
 # ---------------------------------------------------------------------------
 # Background task: recalculate trust score + send confirmation SMS
 # ---------------------------------------------------------------------------
+
+
+async def _send_settlement_statement(settlement_line_id: int) -> None:
+    """Text the farmer their settlement statement after a payout webhook."""
+    db_gen = get_db()
+    db = next(db_gen)
+    try:
+        line = db.get(SettlementLine, settlement_line_id)
+        if line:
+            await CommunicationsService().send_settlement_statement(
+                settlement=line.settlement_run, line=line, db=db
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "Settlement statement failed for line %s: %s", settlement_line_id, exc
+        )
+    finally:
+        db_gen.close()
 
 
 async def _post_payment_tasks(farmer_id: int, amount: float, reference: str) -> None:
