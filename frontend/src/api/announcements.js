@@ -1,14 +1,8 @@
 import { API_URL, apiFetch, authHeaders } from './config'
+import { fetchEveryRow } from './pages'
 
 export async function fetchAnnouncements(cooperativeId) {
-  const res = await apiFetch(`${API_URL}/announcements/?cooperative_id=${cooperativeId}`, {
-    headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const e = await res.json().catch(() => ({}))
-    throw new Error(e.detail || 'Failed to load announcements')
-  }
-  return res.json()
+  return fetchEveryRow('/announcements/', { cooperative_id: cooperativeId }, { maxRows: 500, pageSize: 100 })
 }
 
 export async function createAnnouncement(cooperativeId, payload) {

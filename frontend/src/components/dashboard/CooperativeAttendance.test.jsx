@@ -23,9 +23,12 @@ describe('CooperativeAttendance', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getUserRole.mockReturnValue('admin')
-    fetchCooperativeAttendance.mockResolvedValue([
-      { id: 10, farmer_id: 1, event_name: 'AGM', event_date: '2026-08-01T10:00:00', attended: true },
-    ])
+    fetchCooperativeAttendance.mockResolvedValue({
+      items: [{
+        id: 10, farmer_id: 1, member_name: 'Ama Mensah', event_name: 'AGM', event_date: '2026-08-01T10:00:00', attended: true,
+      }],
+      total: 1,
+    })
     recordMeetingAttendance.mockResolvedValue({ recorded: 2, present: 1 })
   })
   afterEach(cleanup)
@@ -33,7 +36,7 @@ describe('CooperativeAttendance', () => {
   it('loads recent records through the farmers API helper', async () => {
     render(<CooperativeAttendance cooperativeId={5} farmers={farmers} />)
     expect(await screen.findByText('AGM')).toBeTruthy()
-    expect(fetchCooperativeAttendance).toHaveBeenCalledWith(5, [1, 2])
+    expect(fetchCooperativeAttendance).toHaveBeenCalledWith(5, { page: 0, pageSize: 20 })
     expect(screen.getByText('Ama Mensah', { selector: 'td' })).toBeTruthy()
     expect(screen.getByText('Present')).toBeTruthy()
   })
@@ -75,6 +78,23 @@ describe('CooperativeAttendance', () => {
 
     expect(await within(form).findByRole('alert')).toBeTruthy()
     expect(within(form).getByRole('alert').textContent).toContain('Insufficient permissions')
+  })
+
+  it('asks the server for each page of records', async () => {
+    const row = (id, name) => ({ id, farmer_id: id, member_name: name, event_name: 'AGM', event_date: '2026-08-01', attended: true })
+    fetchCooperativeAttendance.mockImplementation(async (_id, { page }) => ({
+      items: [page === 0 ? row(1, 'First Page') : row(300, 'Second Page')],
+      total: 25,
+    }))
+    render(<CooperativeAttendance cooperativeId={5} farmers={farmers} />)
+    expect(await screen.findByText('First Page')).toBeTruthy()
+    expect(screen.getByText('Showing 1–20 of 25')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('Page 1 of 2').nextElementSibling)
+
+    // Named by the server: member 300 is not in the loaded member list.
+    expect(await screen.findByText('Second Page')).toBeTruthy()
+    expect(fetchCooperativeAttendance).toHaveBeenLastCalledWith(5, { page: 1, pageSize: 20 })
   })
 
   it('offers a retry when loading records fails', async () => {

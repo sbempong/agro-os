@@ -1,26 +1,33 @@
 // src/components/dashboard/SMS.jsx
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { fetchSMSLogs, sendBroadcast, sendDuesReminder } from '../../api/communications'
 import UpgradePrompt from './UpgradePrompt'
 import { SMSLogsSkeleton } from './DashboardSkeleton'
+import { LoadError } from './DashboardNotices'
 
-export default function SMS({ cooperativeId, memberCount = 0 }) {
+export default function SMS({ cooperativeId, members = null }) {
   const [msg, setMsg]                 = useState('')
   const [logs, setLogs]               = useState([])
   const [loadingLogs, setLoadingLogs] = useState(true)
+  const [logsError, setLogsError]     = useState(null)
   const [sending, setSending]         = useState(false)
   const [sendSuccess, setSendSuccess] = useState(false)
   const [sendError, setSendError]     = useState(null)
   const [reminder, setReminder]       = useState({ amount: '', dueDate: '' })
   const [sendingReminder, setSendingReminder] = useState(false)
 
-  useEffect(() => {
-    let mounted = true
-    fetchSMSLogs(cooperativeId).then(data => {
-      if (mounted) { setLogs(data); setLoadingLogs(false) }
-    })
-    return () => { mounted = false }
+  const loadLogs = useCallback(async () => {
+    setLogsError(null)
+    try {
+      setLogs(await fetchSMSLogs(cooperativeId))
+    } catch (err) {
+      setLogsError(err)
+    } finally {
+      setLoadingLogs(false)
+    }
   }, [cooperativeId])
+
+  useEffect(() => { loadLogs() }, [loadLogs])
 
   const handleSend = async () => {
     if (!msg.trim()) return
@@ -35,8 +42,7 @@ export default function SMS({ cooperativeId, memberCount = 0 }) {
       await sendBroadcast(cooperativeId, msg)
       setMsg('')
       setSendSuccess(true)
-      const newLogs = await fetchSMSLogs(cooperativeId)
-      setLogs(newLogs)
+      await loadLogs()
       setTimeout(() => setSendSuccess(false), 3000)
     } catch (err) {
       setSendError(err.detail ? err : (err.message || 'Failed to send broadcast. Check your SMS provider configuration.'))
@@ -53,7 +59,7 @@ export default function SMS({ cooperativeId, memberCount = 0 }) {
       await sendDuesReminder(cooperativeId, reminder.amount, reminder.dueDate)
       setReminder({ amount: '', dueDate: '' })
       setSendSuccess(true)
-      setLogs(await fetchSMSLogs(cooperativeId))
+      await loadLogs()
     } catch (err) {
       setSendError(err.message || 'Failed to send dues reminder.')
     } finally {
@@ -85,8 +91,10 @@ export default function SMS({ cooperativeId, memberCount = 0 }) {
             display: 'flex', justifyContent: 'space-between', alignItems: 'center',
           }}>
             <span>All active members</span>
-            {memberCount > 0 && (
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>{memberCount} members</span>
+            {members && (
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                {members.sms_reachable} of {members.active} agreed to SMS
+              </span>
             )}
           </div>
 
@@ -176,7 +184,9 @@ export default function SMS({ cooperativeId, memberCount = 0 }) {
           <span className="admin-card-title serif">Broadcast history</span>
         </div>
 
-        {loadingLogs ? (
+        {logsError ? (
+          <LoadError title="Broadcast history could not be loaded." errors={[logsError]} onRetry={loadLogs} />
+        ) : loadingLogs ? (
           <SMSLogsSkeleton />
         ) : mappedLogs.length === 0 ? (
           <div style={{ padding: '28px 20px', color: 'var(--muted)', fontSize: 14 }}>

@@ -1,11 +1,4 @@
-import { API_URL, apiFetch, authHeaders, createFetchSignal, fetchJson, formatTransportError, MUTATION_TIMEOUT_MS } from './config'
-
-export async function fetchLoans(cooperativeId = null) {
-  const qs = cooperativeId ? `?cooperative_id=${cooperativeId}` : ''
-  return fetchJson(`${API_URL}/loans/${qs}`, {
-    headers: authHeaders(),
-  })
-}
+import { API_URL, apiFetch, authHeaders, createFetchSignal, formatTransportError, MUTATION_TIMEOUT_MS } from './config'
 
 export async function approveLoan(loanId, expectedRepaymentDate) {
   const res = await apiFetch(`${API_URL}/loans/${loanId}/approve`, {

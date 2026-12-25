@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cancelLoan, fetchLoans } from './loans'
-import { fetchProductions } from './production'
-import { fetchTransactions } from './transactions'
+import {
+  fetchDashboardSummary,
+  fetchLoans,
+  fetchMembers,
+  fetchProductions,
+  fetchTransactions,
+} from './dashboard'
+import { cancelLoan } from './loans'
 
 describe('dashboard resource failures', () => {
   afterEach(() => {
@@ -10,6 +15,8 @@ describe('dashboard resource failures', () => {
   })
 
   it.each([
+    ['summary', fetchDashboardSummary],
+    ['members', fetchMembers],
     ['transactions', fetchTransactions],
     ['loans', fetchLoans],
     ['production', fetchProductions],

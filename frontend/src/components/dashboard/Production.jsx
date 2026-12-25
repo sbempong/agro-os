@@ -18,7 +18,6 @@ import {
   PRODUCTION_ACTIVITIES,
   PRODUCTION_KIND_OPTIONS,
   PRODUCTION_UNITS,
-  totalsByUnit,
 } from '../../utils/production'
 import { TableSectionSkeleton } from './DashboardSkeleton'
 import DashboardModal, { ModalField } from './DashboardModal'
@@ -257,7 +256,11 @@ function LogProductionModal({ farmers, onClose, onSuccess }) {
   )
 }
 
-export default function Production({ farmers = [], productions = [], cooperativeId, loading, onRefresh }) {
+function farmerName(record) {
+  return record.member_name || `Farmer #${record.farmer_id}`
+}
+
+export default function Production({ farmers = [], productions = [], total = productions.length, stats = null, cooperativeId, loading, onRefresh }) {
   const [showModal, setShowModal] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState('')
@@ -266,22 +269,13 @@ export default function Production({ farmers = [], productions = [], cooperative
     const rightTime = productionDate(right) ? new Date(productionDate(right)).getTime() : 0
     return (Number.isNaN(rightTime) ? 0 : rightTime) - (Number.isNaN(leftTime) ? 0 : leftTime)
   }), [productions])
-  const actualTotals = totalsByUnit(productions, productionQuantity)
-  const expectedTotals = totalsByUnit(productions, productionExpected)
-  const productCounts = productions.reduce((counts, record) => {
-    const product = productionProduct(record)
-    if (product !== '—') counts[product] = (counts[product] || 0) + 1
-    return counts
-  }, {})
-  const topProduct = Object.keys(productCounts).sort((left, right) => productCounts[right] - productCounts[left])[0]
+  // Counted by the server over every record, not over the loaded rows.
+  const topProduct = stats?.top_product
+  const topProductCount = stats?.top_product_count ?? 0
 
-  const farmerName = useCallback(
-    record => farmers.find(farmer => Number(farmer.id) === Number(record.farmer_id))?.name || `Farmer #${record.farmer_id}`,
-    [farmers],
-  )
   const searchableText = useCallback(
     record => `${farmerName(record)} ${productionKind(record)} ${productionProduct(record)} ${productionActivity(record)} ${productionUnit(record)}`,
-    [farmerName],
+    [],
   )
   const statusValue = useCallback(record => productionDate(record) ? 'recorded' : 'planned', [])
   const dateValue = useCallback(record => productionDate(record) || record.created_at, [])
@@ -331,9 +325,9 @@ export default function Production({ farmers = [], productions = [], cooperative
 
       <div className="pay-stats">
         {[
-          ['Actual output', formatUnitTotals(actualTotals), 'Totals shown separately by unit'],
-          ['Expected output', formatUnitTotals(expectedTotals), 'No incompatible units combined'],
-          ['Most logged product', topProduct || '—', topProduct ? `${productCounts[topProduct]} record${productCounts[topProduct] === 1 ? '' : 's'}` : 'No logs yet'],
+          ['Actual output', formatUnitTotals(stats?.actual_by_unit ?? {}), 'Totals shown separately by unit'],
+          ['Expected output', formatUnitTotals(stats?.expected_by_unit ?? {}), 'No incompatible units combined'],
+          ['Most logged product', topProduct || '—', topProduct ? `${topProductCount} record${topProductCount === 1 ? '' : 's'}` : 'No logs yet'],
         ].map(([label, value, sub]) => (
           <div key={label} className="stat-card">
             <div className="stat-lbl">{label}</div>
@@ -346,7 +340,7 @@ export default function Production({ farmers = [], productions = [], cooperative
       <div className="admin-card">
         <div className="admin-card-head">
           <span className="admin-card-title serif">Production logs</span>
-          <span className="admin-card-action">{table.filteredRows.length} record{table.filteredRows.length === 1 ? '' : 's'}</span>
+          <span className="admin-card-action">{total.toLocaleString()} record{total === 1 ? '' : 's'}</span>
         </div>
         <div className="table-scroll">
           <div className="pay-head" style={{ gridTemplateColumns: '1.5fr .7fr 1fr 1fr 1fr 1fr' }}>

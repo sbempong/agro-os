@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Trash2, Loader2, Megaphone, MessageSquare } from 'lucide-react'
 import { fetchAnnouncements, createAnnouncement, deleteAnnouncement } from '../../api/announcements'
+import { isTruncated } from '../../api/pages'
+import { LoadError, PartialListNotice } from './DashboardNotices'
 
 export default function Announcements({ cooperativeId, userRole }) {
   const [announcements, setAnnouncements] = useState([])
@@ -15,7 +17,7 @@ export default function Announcements({ cooperativeId, userRole }) {
   const canCreate = !userRole || ['admin', 'finance_officer'].includes(userRole)
   const canDelete = !userRole || userRole === 'admin'
 
-  function load() {
+  const load = useCallback(() => {
     if (!cooperativeId) return
     setLoading(true)
     setError(null)
@@ -23,9 +25,9 @@ export default function Announcements({ cooperativeId, userRole }) {
       .then(setAnnouncements)
       .catch(setError)
       .finally(() => setLoading(false))
-  }
+  }, [cooperativeId])
 
-  useEffect(() => { load() }, [cooperativeId])
+  useEffect(() => { load() }, [load])
 
   async function handleCreate(e) {
     e.preventDefault()
@@ -68,7 +70,7 @@ export default function Announcements({ cooperativeId, userRole }) {
   }
 
   if (loading) return <div className="skeleton-box" style={{ height: 400 }} />
-  if (error) return <div className="error-banner" role="alert">Failed to load announcements</div>
+  if (error) return <LoadError title="Announcements could not be loaded." errors={[error]} onRetry={load} />
 
   return (
     <div>
@@ -138,8 +140,11 @@ export default function Announcements({ cooperativeId, userRole }) {
 
       <div className="admin-card">
         <div className="section-header">
-          <h2>Announcements ({announcements.length})</h2>
+          <h2>Announcements ({announcements.length}{isTruncated(announcements) ? '+' : ''})</h2>
         </div>
+        {isTruncated(announcements) && (
+          <PartialListNotice>Showing the latest {announcements.length} announcements.</PartialListNotice>
+        )}
 
         {announcements.length === 0 ? (
           <div style={{ padding: 56, textAlign: 'center' }}>

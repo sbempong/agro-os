@@ -1,15 +1,9 @@
 import { API_URL, apiErrorFromBody, apiFetch, authHeaders } from './config'
+import { fetchEveryRow } from './pages'
 
 export async function fetchWorkers(cooperativeId) {
   if (!cooperativeId) return []
-  const res = await apiFetch(`${API_URL}/workers/?cooperative_id=${cooperativeId}`, {
-    headers: authHeaders(),
-  })
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw apiErrorFromBody(err, res.status, 'Failed to load workers')
-  }
-  return res.json()
+  return fetchEveryRow('/workers/', { cooperative_id: cooperativeId })
 }
 
 export async function createWorker(cooperativeId, data) {

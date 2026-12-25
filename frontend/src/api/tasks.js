@@ -1,12 +1,9 @@
 import { API_URL, apiFetch, authHeaders } from './config'
+import { fetchEveryRow } from './pages'
 
 export async function fetchTasks(cooperativeId, status) {
   if (!cooperativeId) return []
-  let url = `${API_URL}/tasks/?cooperative_id=${cooperativeId}`
-  if (status) url += `&status=${status}`
-  const res = await apiFetch(url, { headers: authHeaders() })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to load tasks') }
-  return res.json()
+  return fetchEveryRow('/tasks/', { cooperative_id: cooperativeId, status })
 }
 
 export async function createTask(cooperativeId, data) {

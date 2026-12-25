@@ -1,43 +1,47 @@
 // src/pages/DashboardPage.jsx
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { getOrganizationType, getUserRole, resolveCooperativeId } from '../utils/auth'
 import { canAccessSection, defaultSectionFor, filterNavGroups } from '../utils/roles'
-import { formatTransportError } from '../api/config'
 import { DASHBOARD_SECTIONS, dashboardPath } from '../constants/routes'
-import { fetchFarmers } from '../api/farmers'
-import { fetchCooperative } from '../api/cooperatives'
-import { fetchTransactions } from '../api/transactions'
-import { fetchLoans } from '../api/loans'
-import { fetchProductions } from '../api/production'
-import { fetchAggregation, fetchBuyers, fetchIntake, fetchSales, fetchSettlements } from '../api/commerce'
-import Overview from '../components/dashboard/Overview'
-import Members  from '../components/dashboard/Members'
-import Payments from '../components/dashboard/Payments'
-import Scores   from '../components/dashboard/Scores'
-import SMS      from '../components/dashboard/SMS'
-import Loans    from '../components/dashboard/Loans'
-import Production from '../components/dashboard/Production'
-import FarmProduction from '../components/dashboard/FarmProduction'
-import SettingsView from '../components/dashboard/Settings'
-import USSD from '../components/dashboard/USSD'
-import Activity from '../components/dashboard/Activity'
-import Workers from '../components/dashboard/Workers'
-import Tasks from '../components/dashboard/Tasks'
-import Attendance from '../components/dashboard/Attendance'
-import CooperativeAttendance from '../components/dashboard/CooperativeAttendance'
-import Announcements from '../components/dashboard/Announcements'
-import Payroll from '../components/dashboard/Payroll'
-import Intake from '../components/dashboard/Intake'
-import Aggregation from '../components/dashboard/Aggregation'
-import Buyers from '../components/dashboard/Buyers'
-import Sales from '../components/dashboard/Sales'
-import Settlements from '../components/dashboard/Settlements'
+import { useDashboardResources } from '../hooks/useDashboardResources'
+import { lazyPage, PageLoadBoundary } from '../components/lazyPage'
+import { LoadError, PartialListNotice } from '../components/dashboard/DashboardNotices'
 import DashboardUserMenu from '../components/dashboard/DashboardUserMenu'
-import { SidebarCoopSkeleton } from '../components/dashboard/DashboardSkeleton'
+import {
+  MembersSkeleton,
+  OverviewSkeleton,
+  ScoresSkeleton,
+  SettingsSkeleton,
+  SidebarCoopSkeleton,
+  TableSectionSkeleton,
+} from '../components/dashboard/DashboardSkeleton'
 import OrganizationSwitcher from '../components/dashboard/OrganizationSwitcher'
 import { BarChart3, Users, CreditCard, Star, MessageSquare, Settings, Sprout, Banknote, Tractor, Phone, RefreshCw, ClipboardList, Inbox, Boxes, Store, ShoppingCart, WalletCards, Megaphone } from 'lucide-react'
+
+const Overview = lazyPage(() => import('../components/dashboard/Overview'))
+const Members = lazyPage(() => import('../components/dashboard/Members'))
+const Payments = lazyPage(() => import('../components/dashboard/Payments'))
+const Scores = lazyPage(() => import('../components/dashboard/Scores'))
+const SMS = lazyPage(() => import('../components/dashboard/SMS'))
+const Loans = lazyPage(() => import('../components/dashboard/Loans'))
+const Production = lazyPage(() => import('../components/dashboard/Production'))
+const FarmProduction = lazyPage(() => import('../components/dashboard/FarmProduction'))
+const SettingsView = lazyPage(() => import('../components/dashboard/Settings'))
+const USSD = lazyPage(() => import('../components/dashboard/USSD'))
+const Activity = lazyPage(() => import('../components/dashboard/Activity'))
+const Workers = lazyPage(() => import('../components/dashboard/Workers'))
+const Tasks = lazyPage(() => import('../components/dashboard/Tasks'))
+const Attendance = lazyPage(() => import('../components/dashboard/Attendance'))
+const CooperativeAttendance = lazyPage(() => import('../components/dashboard/CooperativeAttendance'))
+const Announcements = lazyPage(() => import('../components/dashboard/Announcements'))
+const Payroll = lazyPage(() => import('../components/dashboard/Payroll'))
+const Intake = lazyPage(() => import('../components/dashboard/Intake'))
+const Aggregation = lazyPage(() => import('../components/dashboard/Aggregation'))
+const Buyers = lazyPage(() => import('../components/dashboard/Buyers'))
+const Sales = lazyPage(() => import('../components/dashboard/Sales'))
+const Settlements = lazyPage(() => import('../components/dashboard/Settlements'))
 
 function getNavGroups(organizationType) {
   if (organizationType === 'solo_farm') {
@@ -137,172 +141,132 @@ const TITLES = {
   announcements: 'Announcements',
 }
 
-const SECTION_RESOURCES = {
-  overview: ['farmers', 'transactions'],
-  members: ['farmers'],
-  payments: ['farmers', 'transactions'],
-  loans: ['farmers', 'loans'],
-  production: ['farmers', 'productions'],
-  intake: ['intake', 'aggregation'],
-  aggregation: ['aggregation'],
-  buyers: ['buyers'],
-  sales: ['sales', 'buyers', 'aggregation'],
-  settlements: ['settlements', 'sales'],
-  scores: ['farmers'],
-  settings: ['cooperative'],
+function resourcesFor(needs = [], uses = []) {
+  return { needs, sectionResources: [...needs, ...uses] }
 }
 
+const NO_RESOURCES = resourcesFor()
+
+/**
+ * Shared data each section uses. A section cannot be shown without what it
+ * `needs`; if something it only `uses` fails, the section still opens under a
+ * warning. Sections that are not listed load their own data.
+ */
+const COOPERATIVE_SECTION_RESOURCES = {
+  overview: resourcesFor(['summary']),
+  members: resourcesFor(['farmers']),
+  attendance: resourcesFor(['farmers']),
+  payments: resourcesFor(['transactions']),
+  loans: resourcesFor(['loans']),
+  production: resourcesFor(['productions'], ['farmers']),
+  intake: resourcesFor(['intake'], ['aggregation', 'farmers']),
+  aggregation: resourcesFor(['aggregation']),
+  buyers: resourcesFor(['buyers']),
+  sales: resourcesFor(['sales'], ['buyers', 'aggregation']),
+  settlements: resourcesFor(['settlements'], ['sales', 'farmers']),
+  scores: resourcesFor(['farmers']),
+  sms: resourcesFor([], ['summary']),
+  settings: resourcesFor([], ['cooperative']),
+}
+
+const SOLO_SECTION_RESOURCES = {
+  overview: resourcesFor(['summary']),
+  sms: resourcesFor([], ['summary']),
+  settings: resourcesFor([], ['cooperative']),
+}
+
+const SECTION_SKELETONS = {
+  overview: OverviewSkeleton,
+  members: MembersSkeleton,
+  scores: ScoresSkeleton,
+  settings: SettingsSkeleton,
+}
+
+/** Lists that stop at a limit, and how to describe the part that is shown. */
+const PARTIAL_LISTS = {
+  farmers: ['first', 'members, by name'],
+  transactions: ['latest', 'payments'],
+  loans: ['latest', 'loans'],
+  productions: ['latest', 'production records'],
+}
+
+function partialListText(name, { rows, total }) {
+  const [which, noun] = PARTIAL_LISTS[name]
+  return `Showing the ${which} ${rows.length.toLocaleString()} of ${total.toLocaleString()} ${noun}. `
+    + 'Search and filters cover only these. The CSV export covers all of them.'
+}
+
+const NO_ROWS = []
+
 export default function DashboardPage({ user, onLogout }) {
+  const cooperativeId = resolveCooperativeId(user)
+  // A new key on workspace change drops the old workspace's data, open forms
+  // and any response still on its way.
+  return (
+    <DashboardWorkspace
+      key={cooperativeId ?? 'none'}
+      user={user}
+      cooperativeId={cooperativeId}
+      onLogout={onLogout}
+    />
+  )
+}
+
+function DashboardWorkspace({ user, cooperativeId, onLogout }) {
   const navigate = useNavigate()
   const { section: urlSection } = useParams()
-  const sectionFromUrl = urlSection && DASHBOARD_SECTIONS.includes(urlSection) ? urlSection : 'overview'
-  const [section, setSection] = useState(sectionFromUrl)
-  const [farmers, setFarmers]           = useState([])
-  const [transactions, setTransactions] = useState([])
-  const [loans, setLoans]               = useState([])
-  const [productions, setProductions]   = useState([])
-  const [commerce, setCommerce] = useState({
-    intake: [],
-    aggregation: [],
-    buyers: [],
-    sales: [],
-    settlements: [],
-  })
-  const [commerceLoading, setCommerceLoading] = useState(false)
-  const [cooperative, setCooperative]   = useState(null)
-  const [cooperativeId, setCooperativeId] = useState(() => resolveCooperativeId(user))
-  const [loading, setLoading]           = useState(true)
-  const [resourceErrors, setResourceErrors] = useState({})
-  const [lastUpdated, setLastUpdated] = useState(null)
-  const [refreshing, setRefreshing] = useState(false)
-  const [organizationType, setOrganizationType] = useState(() => getOrganizationType(user))
-  const [userRole, setUserRole] = useState(() => getUserRole())
+  const section = urlSection && DASHBOARD_SECTIONS.includes(urlSection) ? urlSection : 'overview'
+  const { resources, load, ensure, invalidate } = useDashboardResources(cooperativeId)
+  // Remounts sections that load their own data when Refresh is pressed.
+  const [refreshCount, setRefreshCount] = useState(0)
   const reduceMotion = useReducedMotion()
 
-  const loadAll = async () => {
-    if (lastUpdated) setRefreshing(true)
-    else setLoading(true)
-    const idHint = resolveCooperativeId(user)
-    const resourceNames = ['farmers', 'transactions', 'loans', 'productions']
-    const results = await Promise.allSettled([
-      fetchFarmers(idHint),
-      fetchTransactions(idHint),
-      fetchLoans(idHint),
-      fetchProductions(idHint),
-    ])
-    const [farmersR, txR, loansR, prodsR] = results
-    const errors = {}
-    results.forEach((result, index) => {
-      if (result.status === 'rejected') {
-        errors[resourceNames[index]] = formatTransportError(result.reason)
-      }
-    })
-    if (farmersR.status === 'fulfilled') setFarmers(farmersR.value)
-    if (txR.status === 'fulfilled') setTransactions(txR.value)
-    if (loansR.status === 'fulfilled') setLoans(loansR.value)
-    if (prodsR.status === 'fulfilled') setProductions(prodsR.value)
+  const cooperative = resources.cooperative?.data ?? null
+  const organizationType = cooperative?.organization_type || getOrganizationType(user)
+  const isSoloFarm = organizationType === 'solo_farm'
+  const userRole = getUserRole()
+  const canOpenSection = canAccessSection(section, userRole, organizationType)
 
-    const farmersData = farmersR.status === 'fulfilled' ? farmersR.value : farmers
-    const resolvedId = resolveCooperativeId(user, farmersData)
-    setCooperativeId(resolvedId)
-    if (resolvedId) {
-      try {
-        const resolvedCoop = await fetchCooperative(resolvedId)
-        setCooperative(resolvedCoop)
-        if (resolvedCoop?.organization_type) {
-          setOrganizationType(resolvedCoop.organization_type)
-        }
-        const role = getUserRole()
-        if (role) setUserRole(role)
-      } catch (error) {
-        errors.cooperative = formatTransportError(error)
-      }
-    }
-    setResourceErrors(errors)
-    if (results.some((result) => result.status === 'fulfilled')) setLastUpdated(new Date())
-    setLoading(false)
-    setRefreshing(false)
-  }
+  const table = isSoloFarm ? SOLO_SECTION_RESOURCES : COOPERATIVE_SECTION_RESOURCES
+  const { needs, sectionResources } = (canOpenSection && table[section]) || NO_RESOURCES
 
-  const loadCommerce = async () => {
-    const idHint = cooperativeId ?? resolveCooperativeId(user)
-    setCommerceLoading(true)
-    const names = ['intake', 'aggregation', 'buyers', 'sales', 'settlements']
-    const results = await Promise.allSettled([
-      fetchIntake(idHint),
-      fetchAggregation(idHint),
-      fetchBuyers(idHint),
-      fetchSales(idHint),
-      fetchSettlements(idHint),
-    ])
-    setCommerce(current => {
-      const next = { ...current }
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') next[names[index]] = result.value
-      })
-      return next
-    })
-    setResourceErrors(current => {
-      const next = { ...current }
-      results.forEach((result, index) => {
-        if (result.status === 'rejected') next[names[index]] = formatTransportError(result.reason)
-        else delete next[names[index]]
-      })
-      return next
-    })
-    if (results.some(result => result.status === 'fulfilled')) setLastUpdated(new Date())
-    setCommerceLoading(false)
-  }
+  useEffect(() => { ensure(['cooperative']) }, [ensure])
+  useEffect(() => { ensure(sectionResources) }, [ensure, sectionResources])
 
-  const refreshLoans = async () => {
-    const idHint = cooperativeId ?? resolveCooperativeId(user)
-    try {
-      setLoans(await fetchLoans(idHint))
-      setResourceErrors((current) => {
-        const next = { ...current }
-        delete next.loans
-        return next
-      })
-      setLastUpdated(new Date())
-    } catch (error) {
-      setResourceErrors((current) => ({
-        ...current,
-        loans: formatTransportError(error),
-      }))
-    }
-  }
+  const isLoaded = (name) => Boolean(resources[name]?.loadedAt)
+  // Not requested yet counts as loading: the request starts after this render.
+  const isLoading = (name) => !isLoaded(name) && (resources[name]?.pending ?? true)
+  const data = (name) => resources[name]?.data ?? NO_ROWS
+  const rowsOf = (name) => resources[name]?.data?.rows ?? NO_ROWS
 
-  useEffect(() => {
-    setCooperativeId((prev) => prev ?? resolveCooperativeId(user))
-  }, [user])
-
-  useEffect(() => { loadAll() }, [user])
-
-  useEffect(() => {
-    setSection(sectionFromUrl)
-  }, [sectionFromUrl])
-
-  useEffect(() => {
-    if (['intake', 'aggregation', 'buyers', 'sales', 'settlements'].includes(section)) {
-      loadCommerce()
-    }
-  }, [section, cooperativeId])
+  const loading = sectionResources.some(isLoading)
+  const refreshing = [...sectionResources, 'cooperative'].some((name) => resources[name]?.pending)
+  const failed = sectionResources.filter((name) => resources[name]?.error)
+  const isBlocked = !loading && needs.some((name) => !isLoaded(name))
+  const partialLists = sectionResources.filter((name) => resources[name]?.data?.truncated)
+  const loadedTimes = sectionResources.filter(isLoaded).map((name) => resources[name].loadedAt)
+  // The oldest one, so the time is true for everything on screen.
+  const lastUpdated = loadedTimes.length > 0 ? new Date(Math.min(...loadedTimes)) : null
+  const cooperativeLoading = isLoading('cooperative')
 
   function goToSection(key) {
-    setSection(key)
     navigate(dashboardPath(key))
   }
 
-  const sectionErrors = (SECTION_RESOURCES[section] || [])
-    .filter((resource) => resourceErrors[resource])
-    .map((resource) => `${resource}: ${resourceErrors[resource]}`)
-  const hasStaleSectionData = sectionErrors.length > 0
-  const isCommerceSection = ['intake', 'aggregation', 'buyers', 'sales', 'settlements'].includes(section)
-
-  // Called after a member is added — refreshes only the farmers list
-  const handleMemberAdded = () => {
-    fetchFarmers(cooperativeId).then(setFarmers).catch(() => {})
+  /** Reload after a change, and refetch other lists it may affect (default: all) when next opened. */
+  function reloadAfterChange(names, alsoAffected) {
+    invalidate(alsoAffected)
+    return load(names)
   }
+
+  function refreshAll() {
+    invalidate()
+    setRefreshCount((count) => count + 1)
+    load([...new Set([...sectionResources, 'cooperative'])])
+  }
+
+  // New records can change trust scores, so members are refetched when next needed.
+  const reloadSection = () => reloadAfterChange(sectionResources.filter((name) => name !== 'farmers'), ['farmers'])
 
   const navGroups = getNavGroups(organizationType)
   // Role-based nav gating (#244): mirrors backend require_roles via utils/roles.js.
@@ -312,15 +276,17 @@ export default function DashboardPage({ user, onLogout }) {
   if (urlSection && !DASHBOARD_SECTIONS.includes(urlSection)) {
     return <Navigate to={dashboardPath('overview')} replace />
   }
-  if (organizationType === 'solo_farm' && section === 'members') {
+  if (isSoloFarm && section === 'members') {
     return <Navigate to={dashboardPath('workers')} replace />
   }
-  if (organizationType !== 'solo_farm' && section === 'workers') {
+  if (!isSoloFarm && section === 'workers') {
     return <Navigate to={dashboardPath('members')} replace />
   }
-  if (!canAccessSection(section, userRole, organizationType)) {
+  if (!canOpenSection) {
     return <Navigate to={dashboardPath(defaultSectionFor(userRole, organizationType))} replace />
   }
+
+  const SectionSkeleton = SECTION_SKELETONS[section] || TableSectionSkeleton
 
   return (
     <div className="admin-shell">
@@ -336,7 +302,7 @@ export default function DashboardPage({ user, onLogout }) {
           <div className="admin-side-sub">
             <span className="admin-side-sub-label">Cooperative</span>
             <span className="admin-side-sub-name" title={cooperative?.name}>
-              {loading ? <SidebarCoopSkeleton /> : (cooperative?.name ?? 'My Cooperative')}
+              {cooperativeLoading ? <SidebarCoopSkeleton /> : (cooperative?.name ?? 'My Cooperative')}
             </span>
             <OrganizationSwitcher user={user} activeCooperativeId={cooperativeId} />
           </div>
@@ -392,12 +358,12 @@ export default function DashboardPage({ user, onLogout }) {
             <button
               type="button"
               className="admin-refresh"
-              onClick={isCommerceSection ? loadCommerce : loadAll}
-              disabled={loading || refreshing || commerceLoading}
+              onClick={refreshAll}
+              disabled={refreshing}
               aria-label="Refresh all dashboard data"
             >
               <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
-              <span>{refreshing || commerceLoading ? 'Refreshing' : 'Refresh'}</span>
+              <span>{refreshing ? 'Refreshing' : 'Refresh'}</span>
             </button>
             <DashboardUserMenu user={user} onLogout={onLogout} />
           </div>
@@ -412,156 +378,24 @@ export default function DashboardPage({ user, onLogout }) {
               exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
               transition={{ duration: reduceMotion ? 0 : 0.18, ease: 'easeOut' }}
             >
-          {hasStaleSectionData && (
-            <div
-              className="info-banner info-banner-row"
-              style={{
-                background: '#FEF2F2',
-                borderColor: '#FECACA',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 16,
-              }}
-            >
-              <span>
-                <strong>Some data could not be refreshed.</strong>{' '}
-                {lastUpdated ? 'Showing the latest available records.' : sectionErrors.join(' · ')}
-              </span>
-              <button
-                type="button"
-                className="btn-lg"
-                style={{ padding: '8px 16px', fontSize: 13, flexShrink: 0 }}
-                onClick={isCommerceSection ? loadCommerce : loadAll}
-              >
-                Retry
-              </button>
-            </div>
-          )}
-          {section === 'overview' && (
-            <Overview
-              farmers={farmers}
-              transactions={transactions}
-              loading={loading}
-              onNavigate={goToSection}
+          {!loading && failed.length > 0 && (
+            <LoadError
+              title={isBlocked
+                ? `${TITLES[section]} could not be loaded.`
+                : 'Some data could not be refreshed. Showing the latest available records.'}
+              errors={failed.map((name) => resources[name].error)}
+              onRetry={() => load(failed)}
             />
           )}
-          {section === 'members' && (
-            <Members
-              farmers={farmers}
-              cooperativeId={cooperativeId}
-              onMemberAdded={handleMemberAdded}
-              loading={loading}
-            />
-          )}
-          {section === 'workers' && (
-            <Workers cooperativeId={cooperativeId} />
-          )}
-          {section === 'tasks' && (
-            <Tasks cooperativeId={cooperativeId} />
-          )}
-          {section === 'attendance' && organizationType === 'solo_farm' && (
-            <Attendance cooperativeId={cooperativeId} />
-          )}
-          {section === 'attendance' && organizationType !== 'solo_farm' && (
-            <CooperativeAttendance cooperativeId={cooperativeId} farmers={farmers} onRecorded={handleMemberAdded} />
-          )}
-          {section === 'announcements' && (
-            <Announcements cooperativeId={cooperativeId} userRole={userRole} />
-          )}
-          {section === 'payroll' && (
-            <Payroll cooperativeId={cooperativeId} />
-          )}
-          {section === 'payments' && (
-            <Payments
-              farmers={farmers}
-              transactions={transactions}
-              cooperativeId={cooperativeId}
-              loading={loading}
-              onRefresh={loadAll}
-              dataStale={hasStaleSectionData}
-            />
-          )}
-          {section === 'scores' && (
-            <Scores farmers={farmers} cooperativeId={cooperativeId} loading={loading} />
-          )}
-          {section === 'sms' && (
-            <SMS
-              cooperativeId={cooperativeId ?? resolveCooperativeId(user)}
-              memberCount={farmers.length}
-            />
-          )}
-          {section === 'loans' && (
-            <Loans
-              farmers={farmers}
-              loans={loans}
-              cooperativeId={cooperativeId}
-              loading={loading}
-              onRefresh={refreshLoans}
-              dataStale={hasStaleSectionData}
-            />
-          )}
-          {section === 'production' && organizationType === 'solo_farm' && (
-            <FarmProduction cooperativeId={cooperativeId} />
-          )}
-          {section === 'production' && organizationType !== 'solo_farm' && (
-            <Production
-              farmers={farmers}
-              productions={productions}
-              cooperativeId={cooperativeId}
-              loading={loading}
-              onRefresh={loadAll}
-            />
-          )}
-          {section === 'intake' && (
-            <Intake
-              records={commerce.intake}
-              farmers={farmers}
-              batches={commerce.aggregation}
-              cooperativeId={cooperativeId}
-              loading={commerceLoading}
-              onRefresh={loadCommerce}
-            />
-          )}
-          {section === 'aggregation' && (
-            <Aggregation batches={commerce.aggregation} cooperativeId={cooperativeId} loading={commerceLoading} onRefresh={loadCommerce} />
-          )}
-          {section === 'buyers' && (
-            <Buyers buyers={commerce.buyers} cooperativeId={cooperativeId} loading={commerceLoading} onRefresh={loadCommerce} />
-          )}
-          {section === 'sales' && (
-            <Sales
-              sales={commerce.sales}
-              buyers={commerce.buyers}
-              batches={commerce.aggregation}
-              cooperativeId={cooperativeId}
-              loading={commerceLoading}
-              onRefresh={loadCommerce}
-            />
-          )}
-          {section === 'settlements' && (
-            <Settlements
-              settlements={commerce.settlements}
-              sales={commerce.sales}
-              farmers={farmers}
-              cooperativeId={cooperativeId}
-              loading={commerceLoading}
-              onRefresh={loadCommerce}
-            />
-          )}
-          {section === 'settings' && (
-            <SettingsView
-              cooperative={cooperative}
-              cooperativeId={cooperativeId ?? resolveCooperativeId(user)}
-              loading={loading}
-              onRefresh={loadAll}
-            />
-          )}
-          {section === 'ussd' && (
-            <USSD />
-          )}
-          {section === 'activity' && (
-            <Activity />
+          {partialLists.map((name) => (
+            <PartialListNotice key={name}>{partialListText(name, resources[name].data)}</PartialListNotice>
+          ))}
+          {!isBlocked && (
+            <PageLoadBoundary>
+              <Suspense fallback={<SectionSkeleton />}>
+                {renderSection()}
+              </Suspense>
+            </PageLoadBoundary>
           )}
             </motion.div>
           </AnimatePresence>
@@ -569,4 +403,149 @@ export default function DashboardPage({ user, onLogout }) {
       </div>
     </div>
   )
+
+  function renderSection() {
+    const dataStale = failed.length > 0
+    switch (section) {
+      case 'overview':
+        return (
+          <Overview
+            summary={resources.summary?.data}
+            loading={loading}
+            onNavigate={goToSection}
+          />
+        )
+      case 'members':
+        return (
+          <Members
+            farmers={rowsOf('farmers')}
+            cooperativeId={cooperativeId}
+            onMemberAdded={() => reloadAfterChange(['farmers'], ['transactions', 'loans', 'productions'])}
+            loading={loading}
+          />
+        )
+      case 'workers':
+        return <Workers key={refreshCount} cooperativeId={cooperativeId} />
+      case 'tasks':
+        return <Tasks key={refreshCount} cooperativeId={cooperativeId} />
+      case 'attendance':
+        return isSoloFarm
+          ? <Attendance key={refreshCount} cooperativeId={cooperativeId} />
+          : (
+            <CooperativeAttendance
+              cooperativeId={cooperativeId}
+              farmers={rowsOf('farmers')}
+              loadingMembers={loading}
+              refreshToken={refreshCount}
+              onRecorded={() => invalidate(['farmers'])}
+            />
+          )
+      case 'announcements':
+        return <Announcements cooperativeId={cooperativeId} userRole={userRole} />
+      case 'payroll':
+        return <Payroll key={refreshCount} cooperativeId={cooperativeId} />
+      case 'payments':
+        return (
+          <Payments
+            transactions={rowsOf('transactions')}
+            total={resources.transactions?.data?.total}
+            stats={resources.transactions?.data?.stats}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            onRefresh={() => reloadAfterChange(['transactions'], ['loans', 'farmers'])}
+            dataStale={dataStale}
+          />
+        )
+      case 'scores':
+        return (
+          <Scores
+            farmers={rowsOf('farmers')}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            onScoreChanged={() => invalidate(['farmers'])}
+          />
+        )
+      case 'sms':
+        return <SMS cooperativeId={cooperativeId} members={resources.summary?.data?.members} />
+      case 'loans':
+        return (
+          <Loans
+            loans={rowsOf('loans')}
+            total={resources.loans?.data?.total}
+            stats={resources.loans?.data?.stats}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            onRefresh={() => reloadAfterChange(['loans'], ['transactions'])}
+            dataStale={dataStale}
+          />
+        )
+      case 'production':
+        return isSoloFarm
+          ? <FarmProduction key={refreshCount} cooperativeId={cooperativeId} />
+          : (
+            <Production
+              farmers={rowsOf('farmers')}
+              productions={rowsOf('productions')}
+              total={resources.productions?.data?.total}
+              stats={resources.productions?.data?.stats}
+              cooperativeId={cooperativeId}
+              loading={loading}
+              onRefresh={reloadSection}
+            />
+          )
+      case 'intake':
+        return (
+          <Intake
+            records={data('intake')}
+            farmers={rowsOf('farmers')}
+            batches={data('aggregation')}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            onRefresh={reloadSection}
+          />
+        )
+      case 'aggregation':
+        return <Aggregation batches={data('aggregation')} cooperativeId={cooperativeId} loading={loading} onRefresh={reloadSection} />
+      case 'buyers':
+        return <Buyers buyers={data('buyers')} cooperativeId={cooperativeId} loading={loading} onRefresh={reloadSection} />
+      case 'sales':
+        return (
+          <Sales
+            sales={data('sales')}
+            buyers={data('buyers')}
+            batches={data('aggregation')}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            onRefresh={reloadSection}
+          />
+        )
+      case 'settlements':
+        return (
+          <Settlements
+            settlements={data('settlements')}
+            sales={data('sales')}
+            farmers={rowsOf('farmers')}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            onRefresh={() => reloadAfterChange(['settlements', 'sales'], ['transactions', 'loans', 'farmers'])}
+          />
+        )
+      case 'settings':
+        return (
+          <SettingsView
+            cooperative={cooperative}
+            cooperativeId={cooperativeId}
+            loading={loading}
+            // A demo reset changes every list, so nothing cached is kept.
+            onRefresh={() => reloadAfterChange(['cooperative'])}
+          />
+        )
+      case 'ussd':
+        return <USSD key={refreshCount} />
+      case 'activity':
+        return <Activity key={refreshCount} />
+      default:
+        return null
+    }
+  }
 }

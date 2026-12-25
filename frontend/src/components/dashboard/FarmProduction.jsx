@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Plus, Pencil } from 'lucide-react'
 import { fetchFarmProductions, createFarmProduction, updateFarmProduction } from '../../api/farm_production'
+import { isTruncated } from '../../api/pages'
+import { LoadError, PartialListNotice } from './DashboardNotices'
 import DashboardTableToolbar from './DashboardTableToolbar'
 import DashboardPagination from './DashboardPagination'
 import ModalPresence from './ModalPresence'
@@ -16,16 +18,17 @@ export default function FarmProduction({ cooperativeId }) {
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
 
-  function load() {
+  const load = useCallback(() => {
     if (!cooperativeId) return
     setLoading(true)
+    setError(null)
     fetchFarmProductions(cooperativeId)
       .then(setRecords)
       .catch(setError)
       .finally(() => setLoading(false))
-  }
+  }, [cooperativeId])
 
-  useEffect(() => { load() }, [cooperativeId])
+  useEffect(() => { load() }, [load])
 
   useEffect(() => { setPage(0) }, [search])
 
@@ -39,17 +42,22 @@ export default function FarmProduction({ cooperativeId }) {
   const totalActual = records.reduce((s, r) => s + (r.actual_quantity_kg || 0), 0)
 
   if (loading) return <div className="skeleton-box" style={{ height: 400 }} />
-  if (error) return <div className="error-banner">Failed to load farm production records</div>
+  if (error) return <LoadError title="Farm production could not be loaded." errors={[error]} onRetry={load} />
 
   return (
     <div className="section-card">
       <div className="section-header">
-        <h2>Farm Production ({records.length})</h2>
+        <h2>Farm Production ({records.length}{isTruncated(records) ? '+' : ''})</h2>
         <button className="btn btn-primary" onClick={() => { setEditing(null); setShowForm(true) }}>
           <Plus size={16} /> Add Record
         </button>
       </div>
 
+      {isTruncated(records) && (
+        <PartialListNotice>
+          Showing the latest {records.length.toLocaleString()} records. The totals below cover only these.
+        </PartialListNotice>
+      )}
       <div className="pay-stats">
         <div className="stat-card">
           <div className="stat-lbl">Total expected (kg)</div>

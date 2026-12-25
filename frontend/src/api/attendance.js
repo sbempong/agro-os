@@ -1,14 +1,14 @@
 import { API_URL, apiFetch, authHeaders } from './config'
+import { fetchEveryRow } from './pages'
 
 export async function fetchAttendance(cooperativeId, filters = {}) {
   if (!cooperativeId) return []
-  let url = `${API_URL}/attendance/?cooperative_id=${cooperativeId}`
-  if (filters.worker_id) url += `&worker_id=${filters.worker_id}`
-  if (filters.date_from) url += `&date_from=${filters.date_from}`
-  if (filters.date_to) url += `&date_to=${filters.date_to}`
-  const res = await apiFetch(url, { headers: authHeaders() })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to load attendance') }
-  return res.json()
+  return fetchEveryRow('/attendance/', {
+    cooperative_id: cooperativeId,
+    worker_id: filters.worker_id,
+    date_from: filters.date_from,
+    date_to: filters.date_to,
+  })
 }
 
 export async function logAttendance(cooperativeId, data) {

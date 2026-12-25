@@ -84,7 +84,13 @@ describe('unified production dashboard', () => {
       { id: 1, farmer_id: 1, crop_type: 'Maize', expected_kg: 120, quantity_kg: 100, harvest_date: '2026-07-01' },
       { id: 2, farmer_id: 2, production_kind: 'animal', product_name: 'Milk', activity: 'Milk collection', unit: 'litres', expected_quantity: 50, quantity: 40, production_date: '2026-07-02' },
     ]
-    render(<Production farmers={farmers} productions={productions} cooperativeId={1} loading={false} />)
+    const stats = {
+      actual_by_unit: { kg: 100, litres: 40 },
+      expected_by_unit: { kg: 120, litres: 50 },
+      top_product: 'Maize',
+      top_product_count: 1,
+    }
+    render(<Production farmers={farmers} productions={productions} stats={stats} cooperativeId={1} loading={false} />)
 
     expect(screen.getByText('100 kg · 40 litres')).toBeTruthy()
     expect(screen.getByText('120 kg · 50 litres')).toBeTruthy()

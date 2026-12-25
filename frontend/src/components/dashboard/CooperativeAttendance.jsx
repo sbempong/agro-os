@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckSquare, Square } from 'lucide-react'
 import { getUserRole } from '../../utils/auth'
 import { can } from '../../utils/roles'
@@ -17,12 +17,13 @@ function emptyMap(farmers, value = false) {
 /**
  * Meeting attendance for cooperative members (#245).
  *
- * Records one `POST /farmers/{id}/attendance` row per member for a named
- * meeting and lists recent records. Attendance is 15% of the AgroCredit trust
+ * Records a named meeting for every member in one request and lists recent
+ * records a page at a time. Attendance is 15% of the AgroCredit trust
  * score, so `onRecorded` lets the dashboard refresh member data / scores.
  */
-export default function CooperativeAttendance({ cooperativeId, farmers = [], onRecorded }) {
+export default function CooperativeAttendance({ cooperativeId, farmers = [], loadingMembers = false, refreshToken = 0, onRecorded }) {
   const [records, setRecords] = useState([])
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [submitError, setSubmitError] = useState(null)
@@ -34,27 +35,32 @@ export default function CooperativeAttendance({ cooperativeId, farmers = [], onR
   const [eventDate, setEventDate] = useState('')
   const [attendanceMap, setAttendanceMap] = useState({})
 
+  const latestRequest = useRef(0)
   const loadRecords = useCallback(async () => {
     if (!cooperativeId) return
+    // Paging quickly must not leave an earlier page's rows on screen.
+    const request = ++latestRequest.current
     setLoading(true)
     setError(null)
     try {
-      setRecords(await fetchCooperativeAttendance(cooperativeId, farmers.map((f) => f.id)))
+      const result = await fetchCooperativeAttendance(cooperativeId, { page, pageSize: PAGE_SIZE })
+      if (request !== latestRequest.current) return
+      setRecords(result.items)
+      setTotal(result.total)
     } catch (err) {
-      setError(formatTransportError(err))
+      if (request === latestRequest.current) setError(formatTransportError(err))
     } finally {
-      setLoading(false)
+      if (request === latestRequest.current) setLoading(false)
     }
-  }, [cooperativeId, farmers])
+  }, [cooperativeId, page])
 
-  useEffect(() => { loadRecords() }, [loadRecords])
+  useEffect(() => { loadRecords() }, [loadRecords, refreshToken])
 
   useEffect(() => {
     if (farmers.length > 0) setAttendanceMap(emptyMap(farmers))
   }, [farmers])
 
-  const pageCount = Math.ceil(records.length / PAGE_SIZE)
-  const paged = records.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+  const pageCount = Math.ceil(total / PAGE_SIZE)
 
   function toggleFarmer(id) {
     setAttendanceMap((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -79,8 +85,9 @@ export default function CooperativeAttendance({ cooperativeId, farmers = [], onR
       setEventName('')
       setEventDate('')
       setAttendanceMap(emptyMap(farmers))
-      setPage(0)
-      await loadRecords()
+      // The new meeting is usually on the first page; changing page reloads it.
+      if (page === 0) await loadRecords()
+      else setPage(0)
       onRecorded?.({ eventName: eventName.trim(), eventDate, recorded, present })
     } catch (err) {
       setSubmitError(formatTransportError(err))
@@ -89,7 +96,6 @@ export default function CooperativeAttendance({ cooperativeId, farmers = [], onR
     }
   }
 
-  const farmerMap = Object.fromEntries(farmers.map(f => [f.id, f]))
   const checkedCount = Object.values(attendanceMap).filter(Boolean).length
 
   if (loading && records.length === 0 && farmers.length === 0) {
@@ -153,7 +159,7 @@ export default function CooperativeAttendance({ cooperativeId, farmers = [], onR
           <div style={{ maxHeight: 300, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8, marginBottom: 16 }}>
             {farmers.length === 0 ? (
               <div style={{ padding: 32, textAlign: 'center', color: 'var(--muted)' }}>
-                No members in this cooperative yet.
+                {loadingMembers ? 'Loading members…' : 'No members in this cooperative yet.'}
               </div>
             ) : (
               farmers.map(farmer => (
@@ -215,22 +221,19 @@ export default function CooperativeAttendance({ cooperativeId, farmers = [], onR
                 </tr>
               </thead>
               <tbody>
-                {paged.map((r, i) => {
-                  const farmer = farmerMap[r.farmer_id]
-                  return (
+                {records.map((r, i) => (
                     <tr key={r.id || i}>
                       <td>{r.event_date || r.date || '—'}</td>
                       <td>{r.event_name || '—'}</td>
-                      <td>{farmer?.name ?? `Member #${r.farmer_id}`}</td>
+                      <td>{r.member_name || `Member #${r.farmer_id}`}</td>
                       <td>
                         <span className={r.attended ? 'bdg bdg-green' : 'bdg bdg-red'}>
                           {r.attended ? 'Present' : 'Absent'}
                         </span>
                       </td>
                     </tr>
-                  )
-                })}
-                {paged.length === 0 && (
+                ))}
+                {records.length === 0 && (
                   <tr>
                     <td colSpan={4} className="empty-state">No attendance records yet</td>
                   </tr>
@@ -242,9 +245,9 @@ export default function CooperativeAttendance({ cooperativeId, farmers = [], onR
               page={page}
               pageCount={pageCount}
               onPage={setPage}
-              total={records.length}
+              total={total}
               rangeStart={page * PAGE_SIZE + 1}
-              rangeEnd={Math.min((page + 1) * PAGE_SIZE, records.length)}
+              rangeEnd={Math.min((page + 1) * PAGE_SIZE, total)}
             />
           </>
         )}

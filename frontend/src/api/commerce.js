@@ -19,10 +19,9 @@ export function commerceRecords(payload, resource) {
   return []
 }
 
+// These endpoints return every record in the cooperative; they are not paged.
 function query(cooperativeId) {
-  const params = new URLSearchParams({ limit: '100' })
-  if (cooperativeId) params.set('cooperative_id', cooperativeId)
-  return `?${params}`
+  return cooperativeId ? `?${new URLSearchParams({ cooperative_id: cooperativeId })}` : ''
 }
 
 async function list(resource, cooperativeId) {
@@ -61,17 +60,14 @@ export const closeAggregation = id => mutate(`aggregation-batches/${id}/close`)
 export const fetchBuyers = cooperativeId => list('buyers', cooperativeId)
 export const createBuyer = values => mutate('buyers/', { body: values })
 
-export async function fetchSaleReceipts(saleId) {
-  const payload = await fetchJson(`${API_URL}/sales/${saleId}/receipts`, { headers: authHeaders() })
-  return commerceRecords(payload, 'receipts')
-}
-
 export async function fetchSales(cooperativeId) {
-  const sales = await list('sales', cooperativeId)
-  return Promise.all(sales.map(async sale => ({
-    ...sale,
-    receipts: await fetchSaleReceipts(sale.id),
-  })))
+  const [sales, receipts] = await Promise.all([
+    list('sales', cooperativeId),
+    fetchJson(`${API_URL}/sales/receipts${query(cooperativeId)}`, { headers: authHeaders() }),
+  ])
+  const bySale = new Map(sales.map(sale => [sale.id, []]))
+  receipts.forEach(receipt => bySale.get(receipt.sale_id)?.push(receipt))
+  return sales.map(sale => ({ ...sale, receipts: bySale.get(sale.id) }))
 }
 export const createSale = values => mutate('sales/', { body: values })
 export const confirmSale = id => mutate(`sales/${id}/confirm`)

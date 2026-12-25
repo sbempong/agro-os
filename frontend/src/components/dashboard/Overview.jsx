@@ -12,41 +12,17 @@ function fmtGHS(amount) {
   return `GHS ${Number(amount).toLocaleString('en-GH', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
 }
 
-export default function Overview({ farmers = [], transactions = [], loading, onNavigate }) {
-  if (loading) return <OverviewSkeleton />
+export default function Overview({ summary, loading, onNavigate }) {
+  if (loading || !summary) return <OverviewSkeleton />
 
-  // ── Real computed stats ──────────────────────────────────────────────────
-  const totalMembers  = farmers.length
-  const activeMembers = farmers.filter(f => f.membership_status === 'active').length
+  // Counted by the server over the whole cooperative, not over loaded rows.
+  const { members, dues, top_members: topScores, review_members: reviewQueue } = summary
+  const totalMembers = members.total
 
-  const oneMonthAgo   = new Date(); oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1)
-  const newThisMonth  = farmers.filter(f => new Date(f.created_at) > oneMonthAgo).length
-
-  const completedDues = transactions.filter(
-    t => t.transaction_type === 'dues' && t.status === 'completed'
-  )
-  const duesCollected = completedDues.reduce((s, t) => s + t.amount, 0)
-
-  const creditEligible = farmers.filter(f => f.trust_score >= 68).length
-  const avgScore = totalMembers > 0
-    ? Math.round(farmers.reduce((s, f) => s + (f.trust_score || 0), 0) / totalMembers * 10) / 10
-    : null
-
-  // ── Top scorers and review queue ─────────────────────────────────────────
-  const sorted     = [...farmers].sort((a, b) => b.trust_score - a.trust_score)
-  const topScores  = sorted.filter(f => f.trust_score >= 68).slice(0, 4)
-  const reviewQueue = [...farmers]
-    .filter(f => f.trust_score < 68)
-    .sort((a, b) => a.trust_score - b.trust_score)
-    .slice(0, 3)
-
-  // ── Recent transactions (most recent 5) ──────────────────────────────────
-  const recentTxns = [...transactions]
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-    .slice(0, 5)
+  // ── Recent transactions ──────────────────────────────────────────────────
+  const recentTxns = summary.recent_transactions
     .map(tx => {
-      const farmer = farmers.find(f => f.id === tx.farmer_id)
-      const name   = farmer ? farmer.name : `Farmer #${tx.farmer_id}`
+      const name   = tx.member_name || `Farmer #${tx.farmer_id}`
       const date   = new Date(tx.created_at).toLocaleDateString('en-US', { month: 'short', day: '2-digit' })
 
       let method = 'Manual'
@@ -65,12 +41,12 @@ export default function Overview({ farmers = [], transactions = [], loading, onN
       {/* ── Stat cards ── */}
       <div className="stat-row">
         {[
-          ['Total members',  totalMembers === 0 ? '0' : totalMembers,
-            newThisMonth > 0 ? `+${newThisMonth} this month` : `${activeMembers} active`],
-          ['Dues collected',  duesCollected > 0 ? fmtGHS(duesCollected) : '—',
-            `${completedDues.length} payment${completedDues.length !== 1 ? 's' : ''} completed`],
-          ['Credit eligible', creditEligible, `of ${totalMembers} member${totalMembers !== 1 ? 's' : ''} assessed`],
-          ['Avg trust score', avgScore ?? '—', 'AgroCredit engine'],
+          ['Total members',  totalMembers.toLocaleString(),
+            members.joined_recently > 0 ? `+${members.joined_recently} this month` : `${members.active} active`],
+          ['Dues collected',  dues.collected_amount > 0 ? fmtGHS(dues.collected_amount) : '—',
+            `${dues.completed_count} payment${dues.completed_count !== 1 ? 's' : ''} completed`],
+          ['Credit eligible', members.credit_eligible, `of ${totalMembers} member${totalMembers !== 1 ? 's' : ''} assessed`],
+          ['Avg trust score', members.average_trust_score ?? '—', 'AgroCredit engine'],
         ].map(([lbl, val, sub]) => (
           <div key={lbl} className="stat-card">
             <div className="stat-lbl">{lbl}</div>
@@ -153,7 +129,7 @@ export default function Overview({ farmers = [], transactions = [], loading, onN
         <div className="admin-card-head">
           <span className="admin-card-title serif">Credit review queue</span>
           <button type="button" className="admin-card-action dashboard-link-button" onClick={() => onNavigate?.('scores')}>
-            {reviewQueue.length > 0 ? `${reviewQueue.length} need attention` : 'All clear'}
+            {members.needs_review > 0 ? `${members.needs_review} need attention` : 'All clear'}
           </button>
         </div>
         {reviewQueue.length === 0 ? (

@@ -1,11 +1,9 @@
 import { API_URL, apiFetch, authHeaders } from './config'
+import { fetchEveryRow } from './pages'
 
 export async function fetchFarmProductions(cooperativeId) {
   if (!cooperativeId) return []
-  const url = `${API_URL}/production/farm/?cooperative_id=${cooperativeId}`
-  const res = await apiFetch(url, { headers: authHeaders() })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to load farm productions') }
-  return res.json()
+  return fetchEveryRow('/production/farm/', { cooperative_id: cooperativeId })
 }
 
 export async function createFarmProduction(cooperativeId, data) {

@@ -71,6 +71,22 @@ describe('Loans operations', () => {
     await waitFor(() => expect(loansApi.approveLoan).toHaveBeenCalledWith(12, futureDate))
   })
 
+  it('checks payouts only for the loans on screen', async () => {
+    const loans = Array.from({ length: 60 }, (_, index) => loan({ id: index + 1 }))
+    render(<Loans loans={loans} loading={false} />)
+    await screen.findAllByText('Payout: not started')
+    const visible = screen.getAllByText('Payout: not started').length
+    expect(visible).toBeLessThan(60)
+    expect(loansApi.fetchDisbursementStatus).toHaveBeenCalledTimes(visible)
+  })
+
+  it('does not call a payout "not started" or offer to pay when its status is unknown', async () => {
+    loansApi.fetchDisbursementStatus.mockRejectedValue(new Error('offline'))
+    render(<Loans loans={[loan({ status: 'approved' })]} loading={false} />)
+    expect(await screen.findByText('Payout: status unavailable')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Disburse' })).toBeNull()
+  })
+
   it('requires a rejection reason and reports SMS delivery', async () => {
     loansApi.rejectLoan.mockResolvedValue({ notification_status: 'sent' })
     render(<Loans farmers={farmers} loans={[loan()]} loading={false} />)

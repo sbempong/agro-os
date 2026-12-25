@@ -1,14 +1,4 @@
-import { API_URL, apiFetch, authHeaders, fetchJson } from './config'
-
-export async function fetchProductions(cooperativeId = null, productionKind = null) {
-  const params = new URLSearchParams({ limit: '100' })
-  if (cooperativeId) params.set('cooperative_id', cooperativeId)
-  if (productionKind) params.set('production_kind', productionKind)
-  const qs = `?${params.toString()}`
-  return fetchJson(`${API_URL}/production/${qs}`, {
-    headers: authHeaders(),
-  })
-}
+import { API_URL, apiFetch, authHeaders } from './config'
 
 export function buildProductionPayload(values) {
   return {
