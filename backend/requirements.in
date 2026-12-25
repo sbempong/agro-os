@@ -9,7 +9,7 @@ pydantic-settings>=2.16.0
 email-validator>=2.3.0
 python-multipart>=0.0.32
 httpx==0.28.1
-PyJWT[crypto]>=2.8.0
+PyJWT[crypto]>=2.15.0
 bcrypt>=4.0.0
 scikit-learn==1.9.0
 joblib==1.5.3
@@ -17,3 +17,14 @@ wandb==0.28.1
 pytest==9.1.1
 pytest-asyncio>=0.23.0
 # ruff>=0.4.0
+
+# Installed by uvicorn[standard]; listed so the lock file keeps the marker and
+# also works on Windows, where uvloop is not available.
+uvloop>=0.15.1; sys_platform != "win32"
+
+# Minimum patched versions of indirect dependencies.
+anyio>=4.14.2
+certifi>=2026.10.18
+cryptography>=50.0.0
+dnspython>=2.9.2
+urllib3>=2.8.0
