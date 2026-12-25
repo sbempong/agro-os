@@ -49,11 +49,11 @@ from app.schemas.schemas import UssdSessionResponse
 from app.services.auth_service import get_current_user
 from app.services.communications_service import CommunicationsService
 from app.services.payment_service import find_transaction, process_payment_event
+from app.services.platform_fee_service import sweep_platform_fee
 from app.services.subscription_service import (
     is_subscription_reference,
     process_subscription_event,
 )
-from app.services.providers.factory import get_payment_provider
 from app.adapters.moolre_ussd import handle_moolre_ussd as _handle_moolre_ussd
 
 logger = logging.getLogger(__name__)
@@ -210,6 +210,7 @@ def _process_payment_event(
             farmer_id=tx.farmer_id,
             amount=amount,
             reference=reference,
+            transaction_id=tx.id,
         )
         logger.info(
             "Payment confirmed: tx_id=%s farmer_id=%s amount=GHS%.2f",
@@ -276,7 +277,9 @@ async def _send_settlement_statement(settlement_line_id: int) -> None:
         db_gen.close()
 
 
-async def _post_payment_tasks(farmer_id: int, amount: float, reference: str) -> None:
+async def _post_payment_tasks(
+    farmer_id: int, amount: float, reference: str, transaction_id: int
+) -> None:
     """Runs asynchronously after a successful payment webhook."""
     db_gen = get_db()
     db = next(db_gen)
@@ -284,27 +287,19 @@ async def _post_payment_tasks(farmer_id: int, amount: float, reference: str) -> 
         try:
             farmer = db.query(Farmer).filter(Farmer.id == farmer_id).first()
             if farmer:
-                comms = CommunicationsService()
-                await comms.send_payment_confirmation(farmer, amount, reference, db)
-                
-                # Sweep platform fee (e.g., 2% of transaction)
-                # Only if the cooperative has a dedicated Moolre account
-                coop = farmer.cooperative
-                if coop and coop.wallet_account_id:
-                    fee_amount = round(amount * 0.02, 2)
-                    if fee_amount > 0:
-                        provider = get_payment_provider()
-                        # Transfer from Coop sub-wallet to Platform Master wallet
-                        await provider.internal_transfer(
-                            receiver_account=settings.moolre_account_number,
-                            amount=fee_amount,
-                            currency=coop.currency or "GHS",
-                            reference=f"Platform Fee for tx {reference}",
-                            from_account_number=coop.wallet_account_id
-                        )
-                        logger.info(f"Swept GHS {fee_amount} fee from coop {coop.id} to master wallet")
+                await CommunicationsService().send_payment_confirmation(
+                    farmer, amount, reference, db
+                )
         except Exception as exc:  # noqa: BLE001
-            logger.error("Payment confirmation or fee sweep failed for farmer %s: %s", farmer_id, exc)
+            db.rollback()
+            logger.error("Payment confirmation failed for farmer %s: %s", farmer_id, exc)
+
+        try:
+            await sweep_platform_fee(db, transaction_id)
+        except Exception:
+            logger.exception(
+                "Platform fee sweep failed for transaction %s", transaction_id
+            )
     finally:
         db_gen.close()
 
