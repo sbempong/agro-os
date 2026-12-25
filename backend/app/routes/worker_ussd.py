@@ -62,7 +62,13 @@ def worker_menu(req: UssdRequest, db: Session = Depends(get_db)):
                 db.query(WagePayout)
                 .filter(
                     WagePayout.worker_id == worker.id,
-                    WagePayout.status.in_([PayoutStatus.approved, PayoutStatus.paid]),
+                    WagePayout.status.in_(
+                        [
+                            PayoutStatus.approved,
+                            PayoutStatus.processing,
+                            PayoutStatus.paid,
+                        ]
+                    ),
                 )
                 .order_by(WagePayout.created_at.desc())
                 .limit(3)

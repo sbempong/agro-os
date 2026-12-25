@@ -105,6 +105,15 @@ class Settings(BaseSettings):
     default_currency: str = "GHS"
     default_sms_sender_id: str = "AgroOS"
 
+    # Loan controls. Both are off by default so a cooperative run by one person
+    # keeps working.
+    max_loan_amount: float = Field(default=0, ge=0)  # 0 = no limit
+    require_separate_loan_disburser: bool = False
+
+    # Share of each member payment moved to the platform wallet, for
+    # cooperatives with their own wallet.
+    platform_fee_percent: float = Field(default=2.0, ge=0, le=100)
+
     # Agro-AI
     agro_ai_model_path: str = "backend/model_artifacts/agro-ai-rf-v1.joblib"
     agro_ai_audit_log_path: str = "backend/logs/agro_ai_predictions.jsonl"

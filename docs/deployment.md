@@ -60,6 +60,9 @@ Copy from `backend/.env.example` before running locally or deploying.
 | `RATE_LIMIT_LOGIN_PER_ACCOUNT_IP` | Login attempts on one account from one address, per 15 minutes | `10` |
 | `RATE_LIMIT_LOGIN_PER_ACCOUNT` | Login attempts on one account from all addresses that have not recently signed in to it, per 15 minutes | `100` |
 | `TRUSTED_PROXY_HOPS` | Proxies in front of the app that append to `X-Forwarded-For` (see 2.3) | `0` |
+| `MAX_LOAN_AMOUNT` | Largest loan in GHS, for requests and approvals. `0` = no limit | `0` |
+| `REQUIRE_SEPARATE_LOAN_DISBURSER` | Stop the person who approved a loan from disbursing it | `false` |
+| `PLATFORM_FEE_PERCENT` | Percent of member payments moved from a cooperative's own wallet. `0` = off | `2` |
 
 > ⚠️ Never commit `.env` to the repository. It is in `.gitignore`.
 > Use Render's environment variable dashboard for production secrets.

@@ -15,6 +15,12 @@ export async function logAttendance(cooperativeId, data) {
   }, 'Failed to log attendance')
 }
 
+export async function deleteAttendance(cooperativeId, attendanceId) {
+  return fetchJson(`${API_URL}/attendance/${attendanceId}?cooperative_id=${cooperativeId}`, {
+    method: 'DELETE', headers: authHeaders(),
+  }, 'Failed to remove attendance')
+}
+
 export async function fetchAttendanceSummary(cooperativeId, periodStart, periodEnd) {
   return fetchJson(
     `${API_URL}/attendance/summary?cooperative_id=${cooperativeId}&period_start=${periodStart}&period_end=${periodEnd}`,

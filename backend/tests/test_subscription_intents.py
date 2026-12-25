@@ -270,3 +270,22 @@ def test_pre_checkout_records_paid_at_and_signup_records_consumption(client, db,
     assert intent.cooperative_id is not None
     coop = db.get(Cooperative, intent.cooperative_id)
     assert coop.subscription_plan == "growth"
+
+
+def test_wrong_pre_checkout_amount_is_recorded(db):
+    db.add(
+        PendingCheckout(
+            reference="sub_pre_wrong",
+            kind=PendingCheckout.KIND_PRE_CHECKOUT,
+            plan_key="growth",
+            band="base",
+            amount=299,
+            currency="GHS",
+            status=PendingCheckout.STATUS_PENDING,
+        )
+    )
+    db.commit()
+    _deliver(db, "sub_pre_wrong", "199.00")
+    event = db.query(PaymentWebhookEvent).one()
+    assert (event.provider_payment_ref, event.processed) == ("sub_pre_wrong", False)
+    assert event.message == "subscription amount mismatch"
