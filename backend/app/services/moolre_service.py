@@ -804,6 +804,10 @@ class MoolreService:
             "code": code,
             "message": message,
             "moolre_ref": moolre_ref,
+            # No answer or a server error: the messages may still have gone out.
+            "outcome_unknown": "status" not in raw
+            or bool(raw.get("outcome_unknown"))
+            or raw.get("status_code", 200) >= 500,
             "raw": raw,
         }
 

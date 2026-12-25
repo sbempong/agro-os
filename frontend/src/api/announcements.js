@@ -1,4 +1,4 @@
-import { API_URL, apiFetch, authHeaders } from './config'
+import { API_URL, apiErrorFromBody, apiFetch, authHeaders } from './config'
 
 export async function fetchAnnouncements(cooperativeId) {
   const res = await apiFetch(`${API_URL}/announcements/?cooperative_id=${cooperativeId}`, {
@@ -19,7 +19,7 @@ export async function createAnnouncement(cooperativeId, payload) {
   })
   if (!res.ok) {
     const e = await res.json().catch(() => ({}))
-    throw new Error(e.detail || 'Failed to create announcement')
+    throw apiErrorFromBody(e, res.status, 'Failed to create announcement')
   }
   return res.json()
 }

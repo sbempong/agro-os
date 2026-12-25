@@ -1,8 +1,8 @@
 import React from 'react'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Announcements from './Announcements'
-import { fetchAnnouncements } from '../../api/announcements'
+import { createAnnouncement, fetchAnnouncements } from '../../api/announcements'
 
 vi.mock('../../api/announcements', () => ({
   fetchAnnouncements: vi.fn(),
@@ -25,6 +25,7 @@ describe('Announcements', () => {
 
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
     vi.clearAllMocks()
   })
 
@@ -34,6 +35,21 @@ describe('Announcements', () => {
     expect(await screen.findByText('Monthly meeting')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Post announcement' })).toBeNull()
     expect(screen.queryByRole('button', { name: /Delete announcement/ })).toBeNull()
+  })
+
+  it('says when an announcement was posted but not texted', async () => {
+    const alert = vi.fn()
+    vi.stubGlobal('alert', alert)
+    createAnnouncement.mockResolvedValue({ id: 10, sms_sent: 0, sms_message: 'SMS quota of 100 exceeded for this month.' })
+    render(<Announcements cooperativeId={4} userRole="admin" />)
+
+    fireEvent.change(await screen.findByLabelText('Title'), { target: { value: 'Dues' } })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Please pay.' } })
+    fireEvent.click(screen.getByLabelText(/Broadcast via SMS/))
+    fireEvent.click(screen.getByRole('button', { name: 'Post announcement' }))
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(
+      'Announcement posted. SMS quota of 100 exceeded for this month.',
+    ))
   })
 
   it('exposes labelled delete controls only to administrators', async () => {
