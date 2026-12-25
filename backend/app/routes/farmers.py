@@ -214,6 +214,12 @@ def update_farmer(
     """Partial-update farmer profile."""
     membership = _get_farmer_or_404(farmer_id, db, current_user)
 
+    if (
+        updates.membership_status == MembershipStatus.active
+        and membership.membership_status != MembershipStatus.active
+    ):
+        entitlements.assert_within_limit(db, membership.cooperative, "max_members")
+
     if updates.phone:
         normalized_phone = normalize_ghana_phone(updates.phone)
         existing = (

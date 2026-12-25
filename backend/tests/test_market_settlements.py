@@ -1,5 +1,6 @@
 """Focused cooperative market and settlement workflow coverage."""
 
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -241,8 +242,13 @@ def _staff(db, cooperative, suffix: str, role: str = "admin"):
 
 
 def test_maker_checker_and_tenant_scope(client, db, auth_enabled):
-    first = Cooperative(name="First Coop")
-    second = Cooperative(name="Second Coop")
+    # Commerce changes need a plan that includes them.
+    paid = {
+        "subscription_plan": "growth",
+        "subscription_expires_at": datetime.utcnow() + timedelta(days=30),
+    }
+    first = Cooperative(name="First Coop", **paid)
+    second = Cooperative(name="Second Coop", **paid)
     db.add_all([first, second])
     db.flush()
     maker, maker_headers = _staff(db, first, "maker")
