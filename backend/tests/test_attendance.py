@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_log_attendance(auth_client, test_cooperative):
     """POST /attendance logs worker attendance."""
     worker = auth_client.post(
@@ -145,3 +148,77 @@ def test_log_attendance_refused_on_cooperative(auth_client, db):
     )
     assert res.status_code == 403
     assert "solo farm" in res.json()["detail"].lower()
+
+
+def _worker(client, cooperative, phone):
+    return client.post(
+        f"/workers/?cooperative_id={cooperative.id}",
+        json={"name": "Shift Worker", "phone": phone, "wage_rate": 50},
+    ).json()
+
+
+def _log(client, cooperative, worker, shift, **extra):
+    return client.post(
+        f"/attendance/?cooperative_id={cooperative.id}",
+        json={"worker_id": worker["id"], "date": "2026-08-10", "shift": shift, **extra},
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "status"),
+    [
+        ("morning", "morning", 409),
+        ("full_day", "morning", 409),
+        ("afternoon", "full_day", 409),
+        ("morning", "afternoon", 201),
+    ],
+)
+def test_log_attendance_refuses_time_already_logged(
+    auth_client, test_cooperative, first, second, status
+):
+    worker = _worker(auth_client, test_cooperative, "0241112401")
+    assert _log(auth_client, test_cooperative, worker, first).status_code == 201
+    assert _log(auth_client, test_cooperative, worker, second).status_code == status
+
+
+def test_same_shift_is_fine_for_another_worker(auth_client, test_cooperative):
+    for phone in ("0241112402", "0241112403"):
+        worker = _worker(auth_client, test_cooperative, phone)
+        assert _log(auth_client, test_cooperative, worker, "morning").status_code == 201
+
+
+@pytest.mark.parametrize("hours", [-1, 24.5])
+def test_log_attendance_rejects_impossible_hours(auth_client, test_cooperative, hours):
+    worker = _worker(auth_client, test_cooperative, "0241112404")
+    response = _log(
+        auth_client, test_cooperative, worker, "morning", hours_worked=hours
+    )
+    assert response.status_code == 422
+
+
+def test_hours_on_one_date_cannot_pass_24(auth_client, test_cooperative):
+    worker = _worker(auth_client, test_cooperative, "0241112405")
+    _log(auth_client, test_cooperative, worker, "morning", hours_worked=14)
+    response = _log(auth_client, test_cooperative, worker, "afternoon", hours_worked=11)
+    assert response.status_code == 422
+
+
+def test_wrong_entry_can_be_removed_until_payroll_is_approved(
+    auth_client, test_cooperative, another_cooperative
+):
+    worker = _worker(auth_client, test_cooperative, "0241112406")
+    entry = _log(auth_client, test_cooperative, worker, "morning").json()
+    url = f"/attendance/{entry['id']}?cooperative_id="
+    assert auth_client.delete(f"{url}{another_cooperative.id}").status_code == 404
+    assert auth_client.delete(f"{url}{test_cooperative.id}").status_code == 204
+
+    entry = _log(auth_client, test_cooperative, worker, "full_day").json()
+    approved = auth_client.post(
+        f"/payroll/approve?cooperative_id={test_cooperative.id}",
+        json={"period_start": "2026-08-01", "period_end": "2026-08-31"},
+    )
+    assert len(approved.json()) == 1
+    response = auth_client.delete(
+        f"/attendance/{entry['id']}?cooperative_id={test_cooperative.id}"
+    )
+    assert response.status_code == 409

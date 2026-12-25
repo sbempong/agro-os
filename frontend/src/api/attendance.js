@@ -1,4 +1,4 @@
-import { API_URL, apiFetch, authHeaders } from './config'
+import { API_URL, apiErrorFromBody, apiFetch, authHeaders } from './config'
 
 export async function fetchAttendance(cooperativeId, filters = {}) {
   if (!cooperativeId) return []
@@ -15,8 +15,15 @@ export async function logAttendance(cooperativeId, data) {
   const res = await apiFetch(`${API_URL}/attendance/?cooperative_id=${cooperativeId}`, {
     method: 'POST', headers: authHeaders(true), body: JSON.stringify(data),
   })
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || 'Failed to log attendance') }
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw apiErrorFromBody(e, res.status, 'Failed to log attendance') }
   return res.json()
+}
+
+export async function deleteAttendance(cooperativeId, attendanceId) {
+  const res = await apiFetch(`${API_URL}/attendance/${attendanceId}?cooperative_id=${cooperativeId}`, {
+    method: 'DELETE', headers: authHeaders(),
+  })
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw apiErrorFromBody(e, res.status, 'Failed to remove attendance') }
 }
 
 export async function fetchAttendanceSummary(cooperativeId, periodStart, periodEnd) {
