@@ -127,7 +127,7 @@ def test_lapsed_cooperative_keeps_reads_but_not_commerce_writes(
     assert client.get("/buyers/", headers=headers).json()[0]["name"] == "Buyer"
 
 
-@pytest.mark.parametrize("action", ["disburse", "retry-failed", "reconcile"])
+@pytest.mark.parametrize("action", ["submit", "approve", "disburse", "retry-failed", "reconcile"])
 def test_approved_settlements_can_be_paid_on_any_plan(client, db, auth_enabled, action):
     headers = _headers(db, _workspace(db))
     response = client.post(f"/settlements/999/{action}", headers=headers)

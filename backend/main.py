@@ -260,8 +260,10 @@ app.include_router(
         Depends(
             require_feature_to_write(
                 "commerce",
-                # Farmers are owed approved settlements even if the plan lapses.
+                # Farmers are owed calculated settlements even if the plan lapses.
                 always_allowed=(
+                    settlements.submit_settlement,
+                    settlements.approve_settlement,
                     settlements.disburse_settlement,
                     settlements.retry_failed_settlement_lines,
                     settlements.reconcile_settlement,
