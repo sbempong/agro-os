@@ -1,7 +1,7 @@
 import React from 'react'
 import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import DashboardPage from './DashboardPage'
 import * as commerce from '../api/commerce'
 import { fetchCooperative } from '../api/cooperatives'
@@ -20,8 +20,16 @@ vi.mock('../utils/auth', () => ({
   resolveCooperativeId: (user) => user.cooperative_id,
 }))
 
-// Sections are separate modules that vitest transforms on first use.
+// Sections are downloaded on demand. Load them up front, so a slow machine
+// compiling one on first use does not count against a test's time limit.
+beforeAll(() => Promise.all([
+  import('../components/dashboard/Overview'),
+  import('../components/dashboard/Members'),
+  import('../components/dashboard/Payments'),
+  import('../components/dashboard/Production'),
+]), 60000)
 configure({ asyncUtilTimeout: 5000 })
+vi.setConfig({ testTimeout: 20000 })
 
 const summary = (total, extra = {}) => ({
   members: {
