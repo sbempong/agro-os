@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle, XCircle, Clock, AlertTriangle } from 'lucide-react'
 import { fetchPayrollSummary, approvePayroll, disbursePayroll, fetchPayrollHistory } from '../../api/payroll'
 import UpgradePrompt from './UpgradePrompt'
@@ -38,7 +38,7 @@ export default function Payroll({ cooperativeId }) {
   const [expandedPeriod, setExpandedPeriod] = useState(null)
   const [page, setPage] = useState(0)
 
-  function loadSummary() {
+  const loadSummary = useCallback(() => {
     if (!cooperativeId || !periodStart || !periodEnd) return
     setLoading(true)
     setError(null)
@@ -46,17 +46,17 @@ export default function Payroll({ cooperativeId }) {
       .then(setSummary)
       .catch(setError)
       .finally(() => setLoading(false))
-  }
+  }, [cooperativeId, periodStart, periodEnd])
 
-  function loadHistory() {
+  const loadHistory = useCallback(() => {
     if (!cooperativeId) return
     fetchPayrollHistory(cooperativeId)
       .then(setHistory)
       .catch(() => {})
-  }
+  }, [cooperativeId])
 
-  useEffect(() => { loadSummary() }, [cooperativeId, periodStart, periodEnd])
-  useEffect(() => { if (tab === 'history') loadHistory() }, [cooperativeId, tab])
+  useEffect(() => { loadSummary() }, [loadSummary])
+  useEffect(() => { if (tab === 'history') loadHistory() }, [loadHistory, tab])
 
   const pageCount = summary ? Math.ceil(summary.items.length / PAGE_SIZE) : 0
   const paged = summary ? summary.items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) : []

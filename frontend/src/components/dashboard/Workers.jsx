@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Plus, UserMinus, UserCheck, Pencil } from 'lucide-react'
 import { fetchWorkers, deleteWorker } from '../../api/workers'
 import DashboardTableToolbar from './DashboardTableToolbar'
@@ -17,16 +17,16 @@ export default function Workers({ cooperativeId }) {
   const [page, setPage] = useState(0)
   const [search, setSearch] = useState('')
 
-  function loadWorkers() {
+  const loadWorkers = useCallback(() => {
     if (!cooperativeId) return
     setLoading(true)
     fetchWorkers(cooperativeId)
       .then(setWorkers)
       .catch(setError)
       .finally(() => setLoading(false))
-  }
+  }, [cooperativeId])
 
-  useEffect(() => { loadWorkers() }, [cooperativeId])
+  useEffect(() => { loadWorkers() }, [loadWorkers])
 
   const filtered = workers.filter(w =>
     !search || w.name.toLowerCase().includes(search.toLowerCase()) || w.phone.includes(search)
