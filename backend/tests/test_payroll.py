@@ -3,6 +3,7 @@ from datetime import date
 
 import pytest
 
+from app.models.models import AdminAuditLog
 from app.models.wage_payout import PayoutStatus
 from app.services import payroll_service
 from app.services.communications_service import CommunicationsService
@@ -86,7 +87,7 @@ def test_payroll_duplicate_approve(auth_client, test_cooperative):
 def test_disburse_payroll_uses_stable_external_ref(auth_client, test_cooperative, monkeypatch):
     worker = auth_client.post(
         f"/workers/?cooperative_id={test_cooperative.id}",
-        json={"name": "Disburse Me", "phone": "0241112254", "wage_rate": 50.0},
+        json={"name": "Disburse Me", "phone": "0241112254", "wage_rate": 50.0, "pay_type": "hourly"},
     ).json()
     auth_client.post(
         f"/attendance/?cooperative_id={test_cooperative.id}",
@@ -246,7 +247,12 @@ def sms(monkeypatch):
 def approved(auth_client, test_cooperative):
     worker = auth_client.post(
         f"/workers/?cooperative_id={test_cooperative.id}",
-        json={"name": "Paid Once", "phone": "0241112277", "wage_rate": 50.0},
+        json={
+            "name": "Paid Once",
+            "phone": "0241112277",
+            "wage_rate": 50.0,
+            "pay_type": "hourly",
+        },
     ).json()
     auth_client.post(
         f"/attendance/?cooperative_id={test_cooperative.id}",
@@ -353,3 +359,138 @@ def test_overlapping_period_cannot_be_approved(
     following = {"period_start": "2026-10-01", "period_end": "2026-10-15"}
     response = _post(auth_client, test_cooperative, "approve", following)
     assert response.status_code == 201
+
+
+def test_retry_sends_failed_payout_under_a_new_reference(
+    auth_client, test_cooperative, approved, provider, sms, monkeypatch, db
+):
+    provider.transfer = {"success": False, "message": "Insufficient balance"}
+    failed = _post(auth_client, test_cooperative, "disburse").json()[0]
+    assert failed["status"] == "failed"
+
+    async def status(reference, id_type):
+        if reference == failed["provider_payment_ref"]:
+            return {"status": "failed", "answered": True}
+        return {"status": "completed", "amount": "400.00"}
+
+    monkeypatch.setattr(provider, "transfer_status", status)
+    provider.transfer = {"success": True}
+    payout = _post(auth_client, test_cooperative, "retry").json()[0]
+    assert payout["status"] == "paid"
+    assert payout["failure_reason"] is None
+    assert provider.sent == [
+        failed["provider_payment_ref"],
+        payout["provider_payment_ref"],
+    ]
+    assert provider.sent[0] != provider.sent[1]
+    entry = db.query(AdminAuditLog).filter_by(action="wage_payout.retried").one()
+    assert failed["provider_payment_ref"] in entry.details
+    # A paid payout is not failed any more.
+    assert _post(auth_client, test_cooperative, "retry").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ({"status": "completed", "amount": "400.00", "answered": True}, "paid"),
+        ({"status": "completed", "amount": "40.00", "answered": True}, "processing"),
+        ({"status": "pending", "answered": True, "in_progress": True}, "processing"),
+        ({"status": "pending", "answered": False}, "failed"),
+    ],
+)
+def test_retry_never_resends_when_the_first_transfer_may_have_worked(
+    auth_client, test_cooperative, approved, provider, sms, answer, status
+):
+    provider.transfer = {"success": False, "message": "Rejected"}
+    _post(auth_client, test_cooperative, "disburse")
+    provider.transfer = {"success": True}
+    provider.status = answer
+    payout = _post(auth_client, test_cooperative, "retry").json()[0]
+    assert payout["status"] == status
+    assert len(provider.sent) == 1
+
+
+def test_concurrent_retries_send_once(db, test_cooperative, approved, provider, sms, auth_client):
+    provider.transfer = {"success": False, "message": "Rejected"}
+    failed = _post(auth_client, test_cooperative, "disburse").json()[0]
+    first, phone = payroll_service._claim(
+        db, failed["id"], retry_of=failed["provider_payment_ref"], actor="1"
+    )
+    assert phone
+    assert first.provider_payment_ref != failed["provider_payment_ref"]
+    # The second request checked the same old reference before the first claimed.
+    _, phone = payroll_service._claim(
+        db, failed["id"], retry_of=failed["provider_payment_ref"], actor="2"
+    )
+    assert phone is None
+
+
+@pytest.fixture()
+def stuck(auth_client, test_cooperative, approved, provider, sms):
+    provider.status = {"status": "pending", "answered": True}
+    payout = _post(auth_client, test_cooperative, "disburse").json()[0]
+    assert payout["status"] == "processing"
+    return payout
+
+
+def _resolve(client, cooperative, payout, outcome, reason="Confirmed with the bank"):
+    return client.post(
+        f"/payroll/payouts/{payout['id']}/resolve?cooperative_id={cooperative.id}",
+        json={"outcome": outcome, "reason": reason},
+    )
+
+
+@pytest.mark.parametrize("outcome", ["paid", "failed"])
+def test_stuck_payout_can_be_resolved_by_hand(
+    auth_client, test_cooperative, stuck, db, outcome
+):
+    response = _resolve(auth_client, test_cooperative, stuck, outcome)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == outcome
+    assert (response.json()["paid_at"] is not None) == (outcome == "paid")
+    entry = db.query(AdminAuditLog).filter_by(action=f"wage_payout.marked_{outcome}").one()
+    assert "Confirmed with the bank" in entry.details
+    assert entry.resource_id == str(stuck["id"])
+    assert _resolve(auth_client, test_cooperative, stuck, outcome).status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("outcome", "answer"),
+    [
+        ("paid", {"status": "failed", "answered": True}),
+        ("failed", {"status": "completed", "amount": "400.00", "answered": True}),
+        ("failed", {"status": "completed", "amount": "40.00", "answered": True}),
+        ("failed", {"status": "pending", "answered": True, "in_progress": True}),
+        ("paid", {"status": "pending", "answered": False}),
+        ("failed", {"status": "pending", "answered": False}),
+    ],
+)
+def test_manual_resolution_refused_against_the_provider(
+    auth_client, test_cooperative, stuck, provider, db, outcome, answer
+):
+    provider.status = answer
+    response = _resolve(auth_client, test_cooperative, stuck, outcome)
+    assert response.status_code == 409, response.text
+    assert db.query(AdminAuditLog).count() == 0
+
+
+def test_manual_resolution_needs_a_reason_and_the_right_farm(
+    auth_client, test_cooperative, another_cooperative, stuck
+):
+    assert _resolve(auth_client, test_cooperative, stuck, "paid", "   ").status_code == 422
+    assert _resolve(auth_client, another_cooperative, stuck, "paid").status_code == 404
+
+
+def test_approved_wages_can_be_paid_after_the_plan_lapses(
+    auth_client, test_cooperative, approved, provider, sms, db
+):
+    test_cooperative.subscription_plan = "starter"
+    test_cooperative.subscription_status = "expired"
+    db.commit()
+    assert _post(auth_client, test_cooperative, "approve").status_code == 403
+    paid = _post(auth_client, test_cooperative, "disburse")
+    assert paid.status_code == 200, paid.text
+    assert paid.json()[0]["status"] == "paid"
+    assert _post(auth_client, test_cooperative, "reconcile").status_code == 200
+    history = auth_client.get(f"/payroll/history?cooperative_id={test_cooperative.id}")
+    assert history.status_code == 200

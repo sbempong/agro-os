@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,6 +9,7 @@ from app.database.db import get_db
 from app.models.models import Cooperative, User
 from app.models.wage_payout import WagePayout
 from app.schemas.wage_payout import (
+    PayoutResolution,
     PayrollHistoryResponse,
     PayrollPeriod,
     PayrollSummaryItem,
@@ -21,14 +23,24 @@ from app.services.auth_service import (
     require_roles,
 )
 from app.services.organization_guards import require_solo_farm
+from app.services.payroll_calculation import period_lines
 
 router = APIRouter(prefix="/payroll", tags=["payroll"])
 
 
-def _require_payroll(db: Session, coop: Cooperative) -> Cooperative:
+def _solo_farm(db: Session, cooperative_id: int) -> Cooperative:
+    """Enough for wages already approved: they are owed even if the plan lapses."""
+    coop = db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
     require_solo_farm(coop)
-    entitlements.assert_feature(db, coop, "payroll")
     return coop
+
+
+def _require_payroll(db: Session, cooperative_id: int) -> None:
+    entitlements.assert_feature(db, _solo_farm(db, cooperative_id), "payroll")
+
+
+def _actor(user: User | None) -> str:
+    return str(user.id) if user else "system"
 
 
 @router.get("/summary", response_model=PayrollSummaryResponse)
@@ -40,40 +52,20 @@ def payroll_summary(
     current_user: User | None = Depends(get_current_user),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    _require_payroll(
-        db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
-    )
+    _require_payroll(db, cooperative_id)
 
-    rows = payroll_service.period_totals(
+    lines = period_lines(
         db,
         cooperative_id=cooperative_id,
         period_start=period_start,
         period_end=period_end,
     )
-
-    items = []
-    total_gross = 0.0
-    for r in rows:
-        gross = float(r.total_hours) * float(r.wage_rate)
-        items.append(
-            PayrollSummaryItem(
-                worker_id=r.worker_id,
-                worker_name=r.name,
-                phone=r.phone,
-                wage_rate=float(r.wage_rate),
-                total_hours=float(r.total_hours),
-                total_shifts=r.total_shifts,
-                gross_amount=round(gross, 2),
-            )
-        )
-        total_gross += gross
-
     return PayrollSummaryResponse(
         period_start=period_start,
         period_end=period_end,
-        total_workers=len(items),
-        total_gross=round(total_gross, 2),
-        items=items,
+        total_workers=len(lines),
+        total_gross=round(sum(line.gross_amount for line in lines), 2),
+        items=[PayrollSummaryItem.model_validate(asdict(line)) for line in lines],
     )
 
 
@@ -85,9 +77,7 @@ def approve_payroll(
     current_user: User | None = Depends(require_roles("admin", "farm_owner", "farm_manager")),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    _require_payroll(
-        db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
-    )
+    _require_payroll(db, cooperative_id)
 
     try:
         return payroll_service.approve_period(
@@ -109,9 +99,7 @@ async def disburse_payroll(
     current_user: User | None = Depends(require_roles("admin", "farm_owner")),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    _require_payroll(
-        db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
-    )
+    _solo_farm(db, cooperative_id)
 
     results = await payroll_service.disburse_period(
         db,
@@ -133,15 +121,61 @@ async def reconcile_payroll(
 ):
     """Check payouts still in ``processing`` with the provider. Sends no money."""
     enforce_cooperative_scope(current_user, cooperative_id)
-    _require_payroll(
-        db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
-    )
+    _solo_farm(db, cooperative_id)
     return await payroll_service.reconcile_period(
         db,
         cooperative_id=cooperative_id,
         period_start=data.period_start,
         period_end=data.period_end,
     )
+
+
+@router.post("/retry", response_model=list[WagePayoutResponse])
+async def retry_payroll(
+    data: PayrollPeriod,
+    cooperative_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(require_roles("admin", "farm_owner")),
+):
+    """Send the period's failed payouts again."""
+    enforce_cooperative_scope(current_user, cooperative_id)
+    _solo_farm(db, cooperative_id)
+    results = await payroll_service.retry_failed_period(
+        db,
+        cooperative_id=cooperative_id,
+        period_start=data.period_start,
+        period_end=data.period_end,
+        actor=_actor(current_user),
+    )
+    if not results:
+        raise HTTPException(status_code=404, detail="No failed payouts found for this period")
+    return results
+
+
+@router.post("/payouts/{payout_id}/resolve", response_model=WagePayoutResponse)
+async def resolve_payout(
+    payout_id: int,
+    data: PayoutResolution,
+    cooperative_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(require_roles("admin", "farm_owner")),
+):
+    """Settle a payout stuck in ``processing`` by hand. Sends no money."""
+    enforce_cooperative_scope(current_user, cooperative_id)
+    _solo_farm(db, cooperative_id)
+    try:
+        return await payroll_service.resolve_payout(
+            db,
+            cooperative_id=cooperative_id,
+            payout_id=payout_id,
+            outcome=data.outcome,
+            reason=data.reason,
+            actor=_actor(current_user),
+        )
+    except payroll_service.PayoutNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except payroll_service.PayoutResolutionRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/history", response_model=list[PayrollHistoryResponse])
@@ -151,9 +185,7 @@ def payroll_history(
     current_user: User | None = Depends(get_current_user),
 ):
     enforce_cooperative_scope(current_user, cooperative_id)
-    _require_payroll(
-        db, db.query(Cooperative).filter(Cooperative.id == cooperative_id).first()
-    )
+    _solo_farm(db, cooperative_id)
 
     periods = (
         db.query(

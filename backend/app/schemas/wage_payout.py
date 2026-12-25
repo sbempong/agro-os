@@ -1,7 +1,7 @@
 from datetime import date, datetime
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 
 class PayrollPeriod(BaseModel):
@@ -9,14 +9,26 @@ class PayrollPeriod(BaseModel):
     period_end: date
 
 
+class PayoutResolution(BaseModel):
+    """An owner's decision about a payout the provider never confirmed."""
+
+    outcome: Literal["paid", "failed"]
+    reason: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)
+    ]
+
+
 class PayrollSummaryItem(BaseModel):
     worker_id: int
     worker_name: str
     phone: str
+    pay_type: str
     wage_rate: float
     total_hours: float
     total_shifts: int
+    days_worked: int
     gross_amount: float
+    warnings: list[str] = []
 
 
 class PayrollSummaryResponse(BaseModel):
@@ -36,6 +48,7 @@ class WagePayoutResponse(BaseModel):
     total_hours: float
     total_shifts: int
     wage_rate: float
+    pay_type: Optional[str] = None
     gross_amount: float
     status: str
     approved_by: Optional[int] = None

@@ -1,15 +1,16 @@
 from datetime import date, datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-PayType = Literal["daily", "shift", "monthly"]
+PayType = Literal["hourly", "daily", "shift", "monthly"]
+WageRate = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
 class WorkerCreate(BaseModel):
     name: str
     phone: str
-    wage_rate: float = 0.0
+    wage_rate: WageRate = 0.0
     role: Literal["worker", "supervisor"] = "worker"
     hire_date: date | None = None
     pay_type: PayType = "daily"
@@ -19,7 +20,7 @@ class WorkerCreate(BaseModel):
 class WorkerUpdate(BaseModel):
     name: Optional[str] = None
     phone: Optional[str] = None
-    wage_rate: Optional[float] = None
+    wage_rate: Optional[WageRate] = None
     role: Optional[Literal["worker", "supervisor"]] = None
     status: Optional[Literal["active", "inactive"]] = None
     hire_date: date | None = None

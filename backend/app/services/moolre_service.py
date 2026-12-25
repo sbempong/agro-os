@@ -627,11 +627,16 @@ class MoolreService:
         }
         raw = await self._post("/open/transact/status", payload, headers=self._private_key_headers())
         tx_data = raw.get("data", {}) or {}
-        tx_status_map = {1: "completed", 0: "pending", 2: "failed"}
-        tx_status = tx_status_map.get(tx_data.get("txstatus"), "pending")
+        tx_status_map = {"1": "completed", "0": "pending", "2": "failed"}
+        tx_code = str(tx_data.get("txstatus"))
+        tx_status = tx_status_map.get(tx_code, "pending")
         return {
-            "success": tx_data.get("txstatus") == 1,
+            "success": tx_status == "completed",
             "status": tx_status,
+            # "pending" alone also covers no reply and an unknown reference.
+            "answered": raw.get("status") is not None
+            and raw.get("status_code", 200) in (200, 400, 404, 422),
+            "in_progress": tx_code == "0",
             "transaction_id": tx_data.get("transactionid"),
             "amount": tx_data.get("amount"),
             "raw": raw,

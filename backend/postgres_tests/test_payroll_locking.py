@@ -53,7 +53,11 @@ def _farm(sessions) -> int:
         db.add(farm)
         db.flush()
         worker = Worker(
-            cooperative_id=farm.id, name="Ama", phone="0241112277", wage_rate=50
+            cooperative_id=farm.id,
+            name="Ama",
+            phone="0241112277",
+            wage_rate=50,
+            pay_type="hourly",
         )
         db.add(worker)
         db.flush()

@@ -7,20 +7,23 @@ Money safety rules:
 * It leaves ``processing`` only on a definite answer. A timeout is not a
   failure: the worker may already have the money, so the payout stays in
   ``processing`` until the provider confirms what happened.
+* A failed payout is retried under a new reference, and only after asking the
+  provider about the previous one.
 """
 
+import json
 import logging
+from dataclasses import dataclass
 from datetime import date, datetime
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.models import Cooperative
+from app.models.models import AdminAuditLog, Cooperative
 from app.models.wage_payout import PayoutStatus, WagePayout
 from app.models.worker import Worker
-from app.models.worker_attendance import WorkerAttendance
 from app.services.communications_service import CommunicationsService
 from app.services.loan_ledger import disburse_external_ref, provider_amount_matches
+from app.services.payroll_calculation import period_lines
 from app.services.providers.factory import get_payment_provider
 
 logger = logging.getLogger(__name__)
@@ -35,36 +38,12 @@ class PayrollPeriodConflict(ValueError):
     """The period shares days with payroll that was already approved."""
 
 
-def period_totals(
-    db: Session, *, cooperative_id: int, period_start: date, period_end: date
-) -> list:
-    """Hours and shifts per worker for the period."""
-    return (
-        db.query(
-            WorkerAttendance.worker_id,
-            Worker.name,
-            Worker.phone,
-            Worker.wage_rate,
-            func.coalesce(func.sum(WorkerAttendance.hours_worked), 0).label(
-                "total_hours"
-            ),
-            func.count(WorkerAttendance.id).label("total_shifts"),
-        )
-        .join(
-            Worker,
-            (WorkerAttendance.worker_id == Worker.id)
-            & (WorkerAttendance.cooperative_id == Worker.cooperative_id),
-        )
-        .filter(
-            WorkerAttendance.cooperative_id == cooperative_id,
-            WorkerAttendance.date >= period_start,
-            WorkerAttendance.date <= period_end,
-        )
-        .group_by(
-            WorkerAttendance.worker_id, Worker.name, Worker.phone, Worker.wage_rate
-        )
-        .all()
-    )
+class PayoutNotFound(LookupError):
+    pass
+
+
+class PayoutResolutionRefused(ValueError):
+    """The payout cannot be settled by hand, or not with that outcome."""
 
 
 def approve_period(
@@ -75,7 +54,10 @@ def approve_period(
     period_end: date,
     approved_by: int | None,
 ) -> list[WagePayout]:
-    """Create one approved payout per worker for a period not yet approved."""
+    """Create one approved payout per worker for a period not yet approved.
+
+    Workers who are owed nothing get no payout, so no empty transfer is sent.
+    """
     # Serialises approvals for this farm, so two requests cannot both pass the
     # overlap check below.
     db.query(Cooperative.id).filter(
@@ -104,23 +86,25 @@ def approve_period(
     payouts = [
         WagePayout(
             cooperative_id=cooperative_id,
-            worker_id=row.worker_id,
+            worker_id=line.worker_id,
             period_start=period_start,
             period_end=period_end,
-            total_hours=float(row.total_hours),
-            total_shifts=row.total_shifts,
-            wage_rate=float(row.wage_rate),
-            gross_amount=round(float(row.total_hours) * float(row.wage_rate), 2),
+            total_hours=line.total_hours,
+            total_shifts=line.total_shifts,
+            wage_rate=line.wage_rate,
+            pay_type=line.pay_type,
+            gross_amount=line.gross_amount,
             status=PayoutStatus.approved,
             approved_by=approved_by,
             approved_at=datetime.utcnow(),
         )
-        for row in period_totals(
+        for line in period_lines(
             db,
             cooperative_id=cooperative_id,
             period_start=period_start,
             period_end=period_end,
         )
+        if line.gross_amount > 0
     ]
     db.add_all(payouts)
     db.commit()
@@ -161,13 +145,41 @@ def _lock(db: Session, payout_id: int) -> WagePayout:
     )
 
 
-def _claim(db: Session, payout_id: int) -> tuple[WagePayout, str | None]:
-    """Reserve an approved payout for sending; return it and the phone to pay.
+def _audit(
+    db: Session, payout: WagePayout, *, actor: str, action: str, **details
+) -> None:
+    """Add an audit entry; the caller commits it with the change it describes."""
+    db.add(
+        AdminAuditLog(
+            cooperative_id=payout.cooperative_id,
+            actor_id=actor,
+            action=action,
+            resource_type="wage_payout",
+            resource_id=str(payout.id),
+            details=json.dumps(details),
+        )
+    )
 
+
+def _claim(
+    db: Session, payout_id: int, *, retry_of: str | None = None, actor: str | None = None
+) -> tuple[WagePayout, str | None]:
+    """Reserve a payout for sending; return it and the phone to pay.
+
+    Takes approved payouts, or failed ones when ``actor`` retries them.
+    ``retry_of`` is the failed reference the caller checked with the provider.
     The phone is None when there is nothing to send.
     """
     payout = _lock(db, payout_id)
-    if payout.status != PayoutStatus.approved:
+    retrying = actor is not None
+    if retrying:
+        claimable = (
+            payout.status == PayoutStatus.failed
+            and payout.provider_payment_ref == retry_of
+        )
+    else:
+        claimable = payout.status == PayoutStatus.approved
+    if not claimable:
         db.commit()  # Another request got here first; release the lock.
         return payout, None
     worker = (
@@ -187,9 +199,17 @@ def _claim(db: Session, payout_id: int) -> tuple[WagePayout, str | None]:
         return payout, None
     payout.status = PayoutStatus.processing
     # Saved before sending so status checks can always find this transfer.
-    payout.provider_payment_ref = (
-        payout.provider_payment_ref or disburse_external_ref(payout.id)
-    )
+    if retrying or not payout.provider_payment_ref:
+        payout.provider_payment_ref = disburse_external_ref(payout.id)
+    if retrying:
+        _audit(
+            db,
+            payout,
+            actor=actor,
+            action="wage_payout.retried",
+            previous_reference=retry_of,
+            reference=payout.provider_payment_ref,
+        )
     payout.failure_reason = None
     phone = worker.phone
     db.commit()
@@ -217,10 +237,16 @@ def _settle(
     return payout, newly_paid
 
 
-async def _check_and_settle(
-    db: Session, provider, payout_id: int
-) -> tuple[WagePayout, bool]:
-    """Ask the provider what happened to a processing payout and record it."""
+@dataclass(frozen=True)
+class _ProviderAnswer:
+    status: str = "pending"  # completed, failed or pending
+    reason: str | None = None
+    answered: bool = False  # the provider replied about this transfer
+    money_moved: bool = False  # sent or still being sent, whatever the amount
+
+
+async def _ask_provider(db: Session, provider, payout_id: int) -> _ProviderAnswer:
+    """Ask what happened to the payout's latest transfer. Changes nothing."""
     payout = db.query(WagePayout).filter(WagePayout.id == payout_id).one()
     reference, expected = payout.provider_payment_ref, float(payout.gross_amount)
     db.commit()  # Do not hold a transaction open during the provider call.
@@ -228,7 +254,7 @@ async def _check_and_settle(
         result = await provider.transfer_status(reference=reference, id_type="1")
     except Exception:
         logger.exception("Status check failed for wage payout %s", payout_id)
-        return _settle(db, payout_id, "pending")
+        return _ProviderAnswer()
     status, amount = result.get("status", "pending"), result.get("amount")
     if status == "completed" and not provider_amount_matches(expected, amount):
         logger.error(
@@ -237,14 +263,26 @@ async def _check_and_settle(
             expected,
             amount,
         )
-        return _settle(
-            db,
-            payout_id,
-            "pending",
-            f"Provider reports amount {amount or 'missing'}, "
+        return _ProviderAnswer(
+            reason=f"Provider reports amount {amount or 'missing'}, "
             f"expected GHS {expected:.2f}.",
+            answered=True,
+            money_moved=True,
         )
-    return _settle(db, payout_id, status, result.get("message"))
+    return _ProviderAnswer(
+        status=status,
+        reason=result.get("message"),
+        answered=status != "pending" or bool(result.get("answered")),
+        money_moved=status == "completed" or bool(result.get("in_progress")),
+    )
+
+
+async def _check_and_settle(
+    db: Session, provider, payout_id: int
+) -> tuple[WagePayout, bool]:
+    """Ask the provider what happened to a processing payout and record it."""
+    answer = await _ask_provider(db, provider, payout_id)
+    return _settle(db, payout_id, answer.status, answer.reason)
 
 
 async def _send(
@@ -332,3 +370,129 @@ async def reconcile_period(
         results.append(payout)
     await _notify_paid(db, paid)
     return results
+
+
+async def _retry(
+    db: Session, provider, payout_id: int, actor: str
+) -> tuple[WagePayout, bool]:
+    payout = db.query(WagePayout).filter(WagePayout.id == payout_id).one()
+    previous = payout.provider_payment_ref
+    if previous:
+        # A transfer marked failed, by the provider or by hand, may still have
+        # gone through. Sending again would then pay the worker twice.
+        answer = await _ask_provider(db, provider, payout_id)
+        if answer.money_moved or not answer.answered:
+            payout = _lock(db, payout_id)
+            unchanged = (
+                payout.status == PayoutStatus.failed
+                and payout.provider_payment_ref == previous
+            )
+            if unchanged and answer.money_moved:
+                payout.status = PayoutStatus.processing
+            elif unchanged:
+                payout.failure_reason = (
+                    "Not sent again: the earlier transfer could not be checked. "
+                    "Try again later."
+                )
+            db.commit()
+            if unchanged and answer.money_moved:
+                return _settle(db, payout_id, answer.status, answer.reason)
+            return payout, False
+    payout, phone = _claim(db, payout_id, retry_of=previous, actor=actor)
+    if not phone:
+        return payout, False
+    return await _send(db, provider, payout, phone)
+
+
+async def retry_failed_period(
+    db: Session,
+    *,
+    cooperative_id: int,
+    period_start: date,
+    period_end: date,
+    actor: str,
+) -> list[WagePayout]:
+    """Send failed payouts in the period again, each under a new reference."""
+    provider = get_payment_provider()
+    results: list[WagePayout] = []
+    paid: list[WagePayout] = []
+    for payout_id in _payout_ids(
+        db,
+        cooperative_id=cooperative_id,
+        period_start=period_start,
+        period_end=period_end,
+        status=PayoutStatus.failed,
+    ):
+        payout, newly_paid = await _retry(db, provider, payout_id, actor)
+        if newly_paid:
+            paid.append(payout)
+        results.append(payout)
+    await _notify_paid(db, paid)
+    return results
+
+
+async def resolve_payout(
+    db: Session,
+    *,
+    cooperative_id: int,
+    payout_id: int,
+    outcome: str,
+    reason: str,
+    actor: str,
+) -> WagePayout:
+    """Settle a stuck payout by hand, unless the provider knows better."""
+    payout = (
+        db.query(WagePayout)
+        .filter(
+            WagePayout.id == payout_id, WagePayout.cooperative_id == cooperative_id
+        )
+        .first()
+    )
+    if payout is None:
+        raise PayoutNotFound("Payout not found")
+    if payout.status != PayoutStatus.processing:
+        raise PayoutResolutionRefused("Only a payout in processing can be resolved")
+    reference = payout.provider_payment_ref
+
+    answer = await _ask_provider(db, get_payment_provider(), payout_id)
+    if not answer.answered:
+        raise PayoutResolutionRefused(
+            "The payment provider could not be asked about this transfer. "
+            "Try again later."
+        )
+    if outcome == "paid" and answer.status == "failed":
+        raise PayoutResolutionRefused(
+            "The provider says this transfer failed. Use Check status to update it."
+        )
+    if outcome == "failed" and answer.money_moved:
+        raise PayoutResolutionRefused(
+            "The provider says this transfer was sent or is still in progress. "
+            "Use Check status to update it."
+        )
+
+    payout = _lock(db, payout_id)
+    if (
+        payout.status != PayoutStatus.processing
+        or payout.provider_payment_ref != reference
+    ):
+        db.commit()
+        raise PayoutResolutionRefused("This payout has just been updated. Reload it.")
+    if outcome == "paid":
+        payout.status = PayoutStatus.paid
+        payout.paid_at = datetime.utcnow()
+        payout.failure_reason = None
+    else:
+        payout.status = PayoutStatus.failed
+        payout.failure_reason = f"Marked failed by hand: {reason}"
+    _audit(
+        db,
+        payout,
+        actor=actor,
+        action=f"wage_payout.marked_{outcome}",
+        reason=reason,
+        reference=reference,
+        provider_status=answer.status,
+        provider_message=answer.reason,
+    )
+    db.commit()
+    return payout

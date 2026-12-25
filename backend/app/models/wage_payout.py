@@ -44,6 +44,7 @@ class WagePayout(Base):
     total_hours = Column(Float, default=0.0)
     total_shifts = Column(Integer, default=0)
     wage_rate = Column(Float, nullable=False)
+    pay_type = Column(String, nullable=True)
     gross_amount = Column(Float, nullable=False)
     status = Column(Enum(PayoutStatus), default=PayoutStatus.pending)
     approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)

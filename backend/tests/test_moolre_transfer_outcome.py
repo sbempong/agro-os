@@ -46,3 +46,35 @@ def _transfer(monkeypatch, replies):
 def test_transfer_reports_unknown_outcome(monkeypatch, replies, success, unknown):
     result = _transfer(monkeypatch, replies)
     assert (result["success"], result["outcome_unknown"]) == (success, unknown)
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "answered", "in_progress"),
+    [
+        (httpx.Response(200, json={"status": 1, "data": {"txstatus": 1}}), "completed", True, False),
+        (httpx.Response(200, json={"status": 1, "data": {"txstatus": "2"}}), "failed", True, False),
+        (httpx.Response(200, json={"status": 1, "data": {"txstatus": 0}}), "pending", True, True),
+        (httpx.Response(200, json={"status": 0, "message": "Not found"}), "pending", True, False),
+        (httpx.Response(401, json={"message": "Bad key"}), "pending", False, False),
+        (httpx.Response(502), "pending", False, False),
+        (httpx.ConnectError("down"), "pending", False, False),
+    ],
+)
+def test_status_check_says_whether_the_provider_answered(
+    monkeypatch, reply, status, answered, in_progress
+):
+    service = MoolreService()
+
+    def handler(_request):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(service, "_http_client", lambda: client)
+    result = asyncio.run(service.transfer_status("ref"))
+    assert (result["status"], result["answered"], result["in_progress"]) == (
+        status,
+        answered,
+        in_progress,
+    )
