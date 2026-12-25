@@ -6,6 +6,26 @@ from app.models.models import CooperativeMembership, Farmer, MembershipStatus
 from app.utils.phone import normalize_ghana_phone
 
 
+def belongs_to_other_cooperative(
+    membership: CooperativeMembership, db: Session
+) -> bool:
+    """Whether another cooperative also relies on this farmer's identity.
+
+    Name, phone, email and location live on the shared ``Farmer`` row, and
+    payouts go to that phone, so one cooperative must not change them for
+    another. Inactive memberships count: they can still have money in flight.
+    """
+    return (
+        db.query(CooperativeMembership.id)
+        .filter(
+            CooperativeMembership.farmer_id == membership.farmer_id,
+            CooperativeMembership.cooperative_id != membership.cooperative_id,
+        )
+        .first()
+        is not None
+    )
+
+
 def memberships_for_phone(
     phone: str,
     db: Session,
